@@ -2,8 +2,9 @@
 // كل تغيير يُكتب في معاملة واحدة: إما أن يُحفظ كله أو لا يُحفظ شيء منه.
 
 const DB_NAME = 'hesabati';
-const DB_VERSION = 1;
-const STORES = ['transactions', 'accounts', 'categories', 'meta'];
+// الإصدار 2 يضيف مخزن الذهب فقط، ولا يلمس البيانات الموجودة
+const DB_VERSION = 2;
+const STORES = ['transactions', 'accounts', 'categories', 'meta', 'gold'];
 let db = null;
 
 function req(r) {
@@ -23,6 +24,7 @@ export async function openDB() {
       if (!d.objectStoreNames.contains('accounts')) d.createObjectStore('accounts', { keyPath: 'id' });
       if (!d.objectStoreNames.contains('categories')) d.createObjectStore('categories', { keyPath: 'id' });
       if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta');
+      if (!d.objectStoreNames.contains('gold')) d.createObjectStore('gold', { keyPath: 'id' });
     };
     r.onsuccess = () => resolve(r.result);
     r.onerror = () => reject(r.error);
@@ -34,19 +36,21 @@ export async function openDB() {
 export async function loadAll() {
   const d = await openDB();
   const t = d.transaction(STORES, 'readonly');
-  const [transactions, accounts, categories, settings, security] = await Promise.all([
+  const [transactions, accounts, categories, settings, security, gold, goldPlaces] = await Promise.all([
     req(t.objectStore('transactions').getAll()),
     req(t.objectStore('accounts').getAll()),
     req(t.objectStore('categories').getAll()),
     req(t.objectStore('meta').get('settings')),
     req(t.objectStore('meta').get('security')),
+    req(t.objectStore('gold').getAll()),
+    req(t.objectStore('meta').get('goldPlaces')),
   ]);
   categories.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   accounts.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
-  return { transactions, accounts, categories, settings: settings || null, security: security || null };
+  return { transactions, accounts, categories, settings: settings || null, security: security || null, gold, goldPlaces: goldPlaces || [] };
 }
 
-// batch = { put: {transactions:[], accounts:[], categories:[]}, del: {accounts:[], categories:[]}, meta: {settings, security} }
+// batch = { put: {transactions:[], accounts:[], categories:[], gold:[]}, del: {accounts:[], categories:[]}, meta: {settings, security, goldPlaces} }
 export async function commit(batch) {
   const d = await openDB();
   return new Promise((resolve, reject) => {
@@ -55,7 +59,7 @@ export async function commit(batch) {
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error || new Error('aborted'));
     const put = batch.put || {};
-    for (const name of ['transactions', 'accounts', 'categories']) {
+    for (const name of ['transactions', 'accounts', 'categories', 'gold']) {
       for (const rec of put[name] || []) t.objectStore(name).put(rec);
     }
     const del = batch.del || {};
@@ -75,13 +79,14 @@ export async function replaceAll(data, security) {
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error || new Error('aborted'));
-    for (const name of ['transactions', 'accounts', 'categories']) {
+    for (const name of ['transactions', 'accounts', 'categories', 'gold']) {
       const s = t.objectStore(name);
       s.clear();
       for (const rec of data[name] || []) s.put(rec);
     }
     const m = t.objectStore('meta');
     m.put(data.settings, 'settings');
+    m.put(data.goldPlaces || [], 'goldPlaces');
     if (security) m.put(security, 'security');
   });
 }

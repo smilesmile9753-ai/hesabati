@@ -357,3 +357,106 @@ export function deleteCategory(state, categoryId) {
   });
   return { categories: state.categories.filter((c) => c.id !== categoryId), transactions, moved };
 }
+
+// ---------------------------------------------------------------- الديون حسب الشخص
+export const normName = (s) => String(s || '').trim().replace(/\s+/g, ' ');
+
+// يجمع الديون المفتوحة من نوع واحد حسب الشخص (لي) أو الحساب (عليّ)
+// ترتيب أجزاء كل شخص: أمانات الآخرين أولاً، ثم الأقدم فالأحدث
+export function groupDebts(debts, kind) {
+  const groups = new Map();
+  for (const d of debts) {
+    if (d.closed || d.kind !== kind) continue;
+    const key = kind === 'receivable' ? 'p:' + normName(d.person) : 'a:' + d.accountId;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key, kind, person: kind === 'receivable' ? normName(d.person) : null,
+        accountId: kind === 'payable' ? d.accountId : null,
+        debts: [], total: { USD: 0, ILS: 0 }, byOwner: new Map(), lastDate: d.date,
+      });
+    }
+    const g = groups.get(key);
+    g.debts.push(d);
+    g.total[d.currency] += d.remaining;
+    if (d.date > g.lastDate) g.lastDate = d.date;
+    const owner = kind === 'receivable' ? d.owner : ME;
+    if (!g.byOwner.has(owner)) g.byOwner.set(owner, { USD: 0, ILS: 0 });
+    g.byOwner.get(owner)[d.currency] += d.remaining;
+  }
+  for (const g of groups.values()) {
+    g.debts.sort((a, b) => {
+      const ao = a.owner !== ME ? 0 : 1, bo = b.owner !== ME ? 0 : 1;
+      if (ao !== bo) return ao - bo;
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      return (a.createdAt || 0) - (b.createdAt || 0);
+    });
+    // أمانات الآخرين تظهر أولاً في التفصيل أيضاً
+    g.owners = [...g.byOwner.entries()].sort((a, b) => (a[0] === ME ? 1 : 0) - (b[0] === ME ? 1 : 0));
+  }
+  return [...groups.values()].sort((a, b) => (a.lastDate < b.lastDate ? 1 : a.lastDate > b.lastDate ? -1 : 0));
+}
+
+// ---------------------------------------------------------------- الذهب
+// الوزن عدد صحيح بالمليغرام. الذهب منفصل تماماً عن المال ولا يدخل في أي مجموع.
+export const KARATS = [18, 21, 22, 24];
+
+export function goldCompute(gold) {
+  const byKarat = {};
+  const byPlace = {};
+  for (const g of gold) {
+    if (g.deleted) continue;
+    const v = g.kind === 'in' ? g.mg : -g.mg;
+    byKarat[g.karat] = (byKarat[g.karat] || 0) + v;
+    if (!byPlace[g.placeId]) byPlace[g.placeId] = {};
+    byPlace[g.placeId][g.karat] = (byPlace[g.placeId][g.karat] || 0) + v;
+  }
+  return { byKarat, byPlace };
+}
+
+function goldNegative(gold) {
+  const { byPlace } = goldCompute(gold);
+  for (const p of Object.keys(byPlace)) {
+    for (const k of Object.keys(byPlace[p])) if (byPlace[p][k] < 0) return { placeId: p, karat: Number(k) };
+  }
+  return null;
+}
+
+export function validateGold(entry, gold, places) {
+  if (entry.kind !== 'in' && entry.kind !== 'out') return 'نوع الحركة غير معروف.';
+  if (!Number.isInteger(entry.mg) || entry.mg <= 0) return 'اكتبي الوزن بالغرام، أكبر من صفر.';
+  if (!KARATS.includes(entry.karat)) return 'اختاري العيار.';
+  if (!places.some((p) => p.id === entry.placeId)) return 'اختاري مكان الذهب.';
+  if (!isValidDate(entry.date)) return 'التاريخ غير صحيح.';
+  for (const k of ['costUSD', 'costAED']) {
+    if (entry[k] != null && !(Number.isInteger(entry[k]) && entry[k] > 0)) return 'مبلغ التكلفة غير صحيح.';
+  }
+  const next = gold.filter((g) => g.id !== entry.id);
+  if (!entry.deleted) next.push(entry);
+  if (goldNegative(next)) return 'الذهب الخارج أكثر من الموجود في هذا المكان بهذا العيار.';
+  return null;
+}
+
+export function canDeleteGold(id, gold) {
+  const e = gold.find((g) => g.id === id);
+  if (!e || e.deleted) return 'الحركة غير موجودة.';
+  const next = gold.map((g) => (g.id === id ? { ...g, deleted: true } : g));
+  if (goldNegative(next)) return 'لا يمكن حذف هذه الإضافة، لأن ذهباً منها أُخرج بعد ذلك. احذفي حركة الإخراج أولاً.';
+  return null;
+}
+
+export function canRestoreGold(id, gold) {
+  const e = gold.find((g) => g.id === id);
+  if (!e || !e.deleted) return 'الحركة غير موجودة في المحذوفات.';
+  const next = gold.map((g) => (g.id === id ? { ...g, deleted: false } : g));
+  if (goldNegative(next)) return 'لا يمكن الاسترجاع: الذهب الخارج سيصبح أكثر من الموجود.';
+  return null;
+}
+
+// سعر التحويل وسعر الغرام من تكلفة الشراء (للعرض فقط)
+export function goldCostInfo(e) {
+  const out = {};
+  if (e.costUSD && e.costAED) out.rate = e.costAED / e.costUSD;
+  if (e.costAED) out.aedPerGram = (e.costAED / 100) / (e.mg / 1000);
+  if (e.costUSD) out.usdPerGram = (e.costUSD / 100) / (e.mg / 1000);
+  return out;
+}

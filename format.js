@@ -82,3 +82,20 @@ export function shiftMonth(ym, n) {
 export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+
+// الوزن: "25.5" → 25500 مليغرام
+export function parseWeight(input) {
+  if (input == null) return NaN;
+  const s = String(input).trim()
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/٫/g, '.').replace(/[,٬\s]/g, '');
+  if (!/^\d+(\.\d{0,3})?$/.test(s) && !/^\.\d{1,3}$/.test(s)) return NaN;
+  const [i, f = ''] = s.split('.');
+  return Number(i || '0') * 1000 + Number((f + '000').slice(0, 3));
+}
+
+const nf3 = new Intl.NumberFormat('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 3 });
+export function grams(mg) { return nf3.format(mg / 1000) + ' غ'; }
+export function plainWeight(mg) { return nf3.format(mg / 1000).replace(/,/g, ''); }
+export function num(v, digits = 2) { return new Intl.NumberFormat('en-US', { maximumFractionDigits: digits }).format(v); }
+export function aed(minor) { return nf2.format(minor / 100) + ' د.إ'; }

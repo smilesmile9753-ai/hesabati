@@ -4,12 +4,12 @@ import * as F from './format.js';
 import * as DB from './store.js';
 import * as SEC from './security.js';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 const $app = document.getElementById('app');
 const { money, esc, PLACE_NAME, CUR_NAME, SYMBOL } = F;
 
 // ---------------------------------------------------------------- الحالة
-const S = { settings: null, security: null, accounts: [], categories: [], transactions: [], c: null };
+const S = { settings: null, security: null, accounts: [], categories: [], transactions: [], gold: [], goldPlaces: [], c: null, g: null };
 let route = { name: 'boot', params: {} };
 let stack = [];
 const ui = {
@@ -20,7 +20,7 @@ const ui = {
 };
 
 const uid = (p = 'id') => p + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-const recompute = () => { S.c = L.compute(S); };
+const recompute = () => { S.c = L.compute(S); S.g = L.goldCompute(S.gold || []); };
 const accName = (id) => (id === L.ME ? 'مالي' : (S.accounts.find((a) => a.id === id) || {}).name || 'حساب محذوف');
 const catName = (id) => (S.categories.find((c) => c.id === id) || {}).name || 'أخرى';
 const n = (minor, cur, sign) => `<span class="num${minor < 0 ? ' neg' : ''}">${money(minor, cur, sign)}</span>`;
@@ -53,6 +53,7 @@ const ICON = {
   download: I('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>'),
   upload: I('<path d="M12 15V4M7 9l5-5 5 5M5 20h14"/>'),
   trash: I('<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>'),
+  gold: I('<path d="M3 18l2.5-6h5L13 18z"/><path d="M11 18l2.5-6h5L21 18z"/><path d="M7 11l2.5-6h5L17 11z"/>'),
 };
 
 // ---------------------------------------------------------------- التنقل
@@ -63,7 +64,7 @@ function tab(name) { stack = []; route = { name, params: {} }; render(true); }
 
 const TAB_OF = {
   home: 'home', history: 'home', settings: 'home', categories: 'home', trash: 'home', rate: 'home',
-  others: 'others', account: 'others', debts: 'debts', debt: 'debts', reports: 'reports',
+  others: 'others', account: 'others', debts: 'debts', debt: 'debts', person: 'debts', reports: 'reports', gold: 'home',
 };
 
 function render(scrollTop = false) {
@@ -438,6 +439,7 @@ VIEWS.home = () => {
       <button type="button" class="row" data-act="debtsTab" data-tab="receivable"><span class="row-label"><span class="dot" style="background:#5FA89E"></span>لي عند الناس</span>${pair(c.receivableMine)}</button>
       <button type="button" class="row" data-act="debtsTab" data-tab="payable"><span class="row-label"><span class="dot" style="background:var(--warm-dot)"></span>عليّ</span>${pair(c.payable)}</button>
     </section>
+    ${goldCard()}
     <section class="section">
       <h2 class="h2">أماكن المال</h2>
       <div class="grid3">${place('bank', 'USD')}${place('bank', 'ILS')}${place('jawwal', 'ILS')}</div>
@@ -548,8 +550,9 @@ VIEWS.debts = () => {
   const c = S.c;
   const t = ui.debtsTab;
   const seg = (k, label) => `<button type="button" data-act="debtsTab" data-tab="${k}" aria-pressed="${t === k}">${label}</button>`;
-  let list = c.debts.filter((d) => (t === 'closed' ? d.closed : !d.closed && d.kind === t));
+  let list = c.debts.filter((d) => d.closed);
   list.sort(L.byDateDesc());
+  const groups = t === 'closed' ? [] : L.groupDebts(c.debts, t);
   let summary = '';
   if (t === 'receivable') summary = `<section class="card pad" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><div style="display:flex;flex-direction:column"><b style="font-weight:600;font-size:14px">المتبقي لي</b><span class="hint">من مالي فقط</span></div><div class="amounts pos" style="font-size:16px;font-weight:600">${nPlain(c.receivableMine.USD, 'USD', 'never', 'pos')}${nPlain(c.receivableMine.ILS, 'ILS', 'never', 'pos')}</div></section>`;
   if (t === 'payable') summary = `<section class="card pad" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><b style="font-weight:600;font-size:14px">المتبقي عليّ</b><div class="amounts" style="font-size:16px;font-weight:600;color:var(--warm)">${nPlain(c.payable.USD, 'USD')}${nPlain(c.payable.ILS, 'ILS')}</div></section>`;
@@ -558,7 +561,61 @@ VIEWS.debts = () => {
     <header class="topbar"><h1 class="title" style="text-align:right">الديون</h1><button type="button" class="pill-btn" data-act="newDebtOpen">${ICON.plus}دَين قائم</button></header>
     <div class="seg" role="group" aria-label="نوع الديون">${seg('receivable', 'لي عند الناس')}${seg('payable', 'عليّ')}${seg('closed', 'مسدَّدة')}</div>
     ${summary}
-    <div style="display:flex;flex-direction:column;gap:10px">${list.map(debtCard).join('') || `<div class="card"><div class="empty">${empty}</div></div>`}</div>
+    <div style="display:flex;flex-direction:column;gap:10px">${(t === 'closed' ? list.map(debtCard) : groups.map(personCard)).join('') || `<div class="card"><div class="empty">${empty}</div></div>`}</div>
+  </main>`;
+};
+
+// ---------- الديون حسب الشخص
+function groupName(g) { return g.kind === 'receivable' ? g.person : accName(g.accountId); }
+function findGroup(key) {
+  const kind = key.startsWith('p:') ? 'receivable' : 'payable';
+  return L.groupDebts(S.c.debts, kind).find((g) => g.key === key) || null;
+}
+function nonZero(o) { return L.CURRENCIES.filter((c) => o[c]).map((c) => n(o[c], c)).join(''); }
+function approxLine(total) {
+  const tc = S.settings.totalCurrency || 'USD';
+  const other = tc === 'USD' ? 'ILS' : 'USD';
+  if (!total[other]) return '';
+  const a = L.approxTotal(total, S.settings.rate, tc);
+  if (!Number.isFinite(a)) return '';
+  return `<span class="num muted" style="font-size:13px">≈ ${money(Math.round(a / 100) * 100, tc)}</span>`;
+}
+function ownerRows(g) {
+  if (g.kind !== 'receivable') return '';
+  return g.owners.map(([owner, amt]) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px">
+    <span class="muted">${owner === L.ME ? 'من مالي' : 'من أمانة ' + esc(accName(owner)) + ' <span class="tag green" style="font-size:11px">لا يدخل في صافيك</span>'}</span>
+    <span class="amounts" style="font-size:13px">${nonZero(amt)}</span></div>`).join('');
+}
+function personCard(g) {
+  const name = groupName(g);
+  const rows = ownerRows(g);
+  return `<article class="card debt-card">
+    <div class="debt-top">
+      <button type="button" class="debt-who" data-act="openPerson" data-key="${esc(g.key)}" style="background:none;border:0;padding:0;min-height:44px;text-align:right;gap:10px"><span class="avatar" style="width:40px;height:40px;font-size:16px" aria-hidden="true">${esc(name.trim()[0] || '؟')}</span><b style="font-size:16px">${esc(name)}</b>${g.kind === 'payable' ? '<span class="tag warm">عليّ</span>' : ''}</button>
+      <button type="button" class="icon-btn" data-act="payPerson" data-key="${esc(g.key)}" aria-label="تسجيل دفعة">${ICON.plus}</button>
+    </div>
+    <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="amounts" style="font-size:18px;font-weight:600;justify-content:flex-start">${nonZero(g.total)}</span>${approxLine(g.total)}</div>
+    ${rows ? `<div style="border-top:1px solid var(--line2);padding-top:8px;display:flex;flex-direction:column;gap:6px">${rows}</div>` : ''}
+  </article>`;
+}
+
+VIEWS.person = ({ key }) => {
+  const g = findGroup(key);
+  if (!g) {
+    return `<main class="screen">${topbar('الديون')}<div class="card"><div class="empty">سُدِّدت كل الديون هنا.</div></div></main>`;
+  }
+  const name = groupName(g);
+  const rows = ownerRows(g);
+  return `<main class="screen">
+    ${topbar(name)}
+    <section class="hero">
+      <span class="lbl">${g.kind === 'receivable' ? 'المتبقي على ' + esc(name) : 'المتبقي عليّ لـ ' + esc(name)}</span>
+      <div class="amounts" style="font-size:26px;font-weight:600;justify-content:flex-start;color:#fff">${L.CURRENCIES.filter((c) => g.total[c]).map((c) => `<span class="num">${money(g.total[c], c)}</span>`).join('')}</div>
+      ${approxLine(g.total).replace('muted', 'sub')}
+    </section>
+    ${rows ? `<section class="card pad" style="display:flex;flex-direction:column;gap:8px">${rows}</section>` : ''}
+    <button type="button" class="btn btn-primary" data-act="payPerson" data-key="${esc(g.key)}">${ICON.plus}<span>تسجيل دفعة</span></button>
+    <section class="section"><h2 class="h2">أجزاء الدَّين</h2><div style="display:flex;flex-direction:column;gap:10px">${g.debts.map(debtCard).join('')}</div></section>
   </main>`;
 };
 
@@ -604,7 +661,7 @@ function newDraft(preset = {}) {
     type: preset.type || 'expense', amountStr: '', currency: ui.lastCurrency || 'ILS', place: ui.lastPlace || 'bank', placeTo: 'jawwal',
     categoryId: null, accountId: preset.accountId || (S.accounts[0] || {}).id || null, owner: preset.owner || L.ME,
     person: '', debtId: preset.debtId || null, rateStr: String(S.settings.rate || ''), date: F.today(), note: '',
-    debtKind: preset.debtKind || 'receivable',
+    debtKind: preset.debtKind || 'receivable', personKey: preset.personKey || null,
   };
   normalizeDraft(d, true);
   return d;
@@ -633,7 +690,8 @@ function normalizeDraft(d, fresh) {
   }
   if (ty === 'repay' || ty === 'collect') {
     const kind = ty === 'repay' ? 'payable' : 'receivable';
-    const list = openDebtsFor(kind, d.mode === 'edit' ? d.debtId : null);
+    let list = openDebtsFor(kind, d.mode === 'edit' ? d.debtId : null);
+    if (d.personKey) { const grp = findGroup(d.personKey); list = grp ? grp.debts : []; }
     let debt = list.find((x) => x.id === d.debtId);
     if (!debt && d.mode === 'add' && d.accountId && ty === 'repay') debt = list.find((x) => x.accountId === d.accountId);
     if (!debt) debt = list[0];
@@ -716,7 +774,22 @@ VIEWS.opForm = () => {
     rows.push(select('accountId', 'الحساب', accOpts, 'أضيفي حساباً أولاً من «حسابات الآخرين».'));
     if (!accOpts.length) blocked = 'لا توجد حسابات بعد.';
   }
-  if (ty === 'repay' || ty === 'collect') {
+  let partsHtml = '';
+  if ((ty === 'repay' || ty === 'collect') && d.personKey) {
+    const grp = findGroup(d.personKey);
+    const list = grp ? grp.debts : [];
+    if (!list.length) blocked = 'لا يوجد دَين مفتوح.';
+    const multiCur = new Set(list.map((x) => x.currency)).size > 1;
+    partsHtml = `<section class="section"><h2 class="h-small">لأي جزء من الدَّين؟</h2>${list.map((x, i) => {
+      const label = x.kind === 'receivable' ? (x.owner === L.ME ? 'مالي' : 'أمانة ' + accName(x.owner)) : 'دَين ' + F.dateLabel(x.date);
+      const sub = x.kind === 'receivable' ? (x.owner === L.ME ? 'يعود المبلغ إليكِ' : 'يعود المبلغ إلى حساب ' + accName(x.owner)) : 'يعود المبلغ إلى حساب ' + accName(x.accountId);
+      return `<button type="button" class="part" data-act="set" data-k="debtId" data-v="${esc(x.id)}" aria-pressed="${d.debtId === x.id}">
+        <span class="radio" aria-hidden="true"></span>
+        <span class="tx-main"><span class="tx-title" style="font-weight:600">${esc(label)}</span><span class="tx-sub">${esc(sub)}${multiCur ? ' · ' + CUR_NAME[x.currency] : ''}</span></span>
+        <span style="display:flex;flex-direction:column;align-items:flex-end;gap:2px"><span class="num" style="font-weight:600">${money(x.remaining, x.currency)}</span>${i === 0 && list.length > 1 ? '<span class="tag green" style="font-size:11px">مقترح</span>' : ''}</span>
+      </button>`;
+    }).join('')}</section>`;
+  } else if (ty === 'repay' || ty === 'collect') {
     const list = openDebtsFor(ty === 'repay' ? 'payable' : 'receivable', d.mode === 'edit' ? d.debtId : null);
     rows.push(select('debtId', 'الدَّين', list.map((x) => [x.id, debtOptionLabel(x)]), ty === 'repay' ? 'لا توجد ديون عليكِ الآن.' : 'لا توجد ديون لكِ الآن.'));
     if (!list.length) blocked = 'لا يوجد دَين مفتوح.';
@@ -755,7 +828,8 @@ VIEWS.opForm = () => {
   after.push(`<div class="field"><label for="f-note">ملاحظة</label><input id="f-note" data-bind="note" value="${esc(d.note)}" placeholder="اختياري" maxlength="120"></div>`);
 
   const typeGrid = d.locked ? '' : `<section class="section"><h2 class="h-small">نوع العملية</h2><div class="type-grid">${L.MAIN_TYPES.map((k) => `<button type="button" data-act="setType" data-v="${k}" aria-pressed="${ty === k}">${L.TYPE_LABELS[k]}</button>`).join('')}</div></section>`;
-  const title = d.mode === 'edit' ? 'تعديل ' + L.TYPE_LABELS[ty] : d.locked ? L.TYPE_LABELS[ty] : 'عملية جديدة';
+  let title = d.mode === 'edit' ? 'تعديل ' + L.TYPE_LABELS[ty] : d.locked ? L.TYPE_LABELS[ty] : 'عملية جديدة';
+  if (d.personKey) { const grp = findGroup(d.personKey); if (grp) title = (ty === 'collect' ? 'دفعة من ' : 'إعادة إلى ') + groupName(grp); }
   const explain = {
     borrow: 'تأخذين من مال هذا الحساب المحفوظ عندك. يبقى حقه كاملاً، ويُسجَّل المبلغ دَيناً عليكِ.',
     repay: 'تعيدين جزءاً من دَينك أو كله. ينتقل المبلغ من مالك إلى مال الحساب.',
@@ -769,7 +843,8 @@ VIEWS.opForm = () => {
   return `<main class="screen no-tabs">
     ${topbar(title, '<span class="spacer44"></span>', 'cancelForm')}
     ${typeGrid}
-    ${explain ? `<p class="hint">${explain}</p>` : ''}
+    ${explain && !d.personKey ? `<p class="hint">${explain}</p>` : ''}
+    ${partsHtml}
     ${rows.length ? `<div class="card fields">${rows.join('')}</div>` : ''}
     ${amountBox}
     <p class="hint" id="conv-hint" style="text-align:center">${esc(convHint(d))}</p>
@@ -837,7 +912,7 @@ VIEWS.reports = () => {
 
 // ---------- الإعدادات
 VIEWS.settings = () => {
-  const trashCount = S.transactions.filter((t) => t.deleted).length;
+  const trashCount = S.transactions.filter((t) => t.deleted).length + S.gold.filter((g) => g.deleted).length;
   const last = S.settings.lastBackupAt ? F.dateLabel(S.settings.lastBackupAt.slice(0, 10), true) : 'لم تُحفظ نسخة بعد';
   const faceOn = !!S.security.faceIdCred;
   const catCount = S.categories.length;
@@ -877,10 +952,12 @@ VIEWS.categories = () => {
 
 VIEWS.trash = () => {
   const list = S.transactions.filter((t) => t.deleted).sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
+  const glist = S.gold.filter((g) => g.deleted).sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
   return `<main class="screen">
     ${topbar('المحذوفات')}
     <p class="hint">العمليات هنا لا تدخل في أي رصيد. اضغطي على عملية لاسترجاعها، فتعود الأرصدة كما كانت.</p>
-    ${list.length ? `<div class="card" style="padding:2px 14px">${list.map((t) => txRow(t, 'trashMenu')).join('')}</div>` : '<div class="card"><div class="empty">لا توجد عمليات محذوفة.</div></div>'}
+    ${list.length ? `<div class="card" style="padding:2px 14px">${list.map((t) => txRow(t, 'trashMenu')).join('')}</div>` : (glist.length ? '' : '<div class="card"><div class="empty">لا توجد عمليات محذوفة.</div></div>')}
+    ${glist.length ? `<h2 class="h-small">حركات الذهب</h2><div class="card" style="padding:2px 14px">${glist.map((g) => goldRow(g, 'trashGoldMenu')).join('')}</div>` : ''}
   </main>`;
 };
 
@@ -897,6 +974,122 @@ VIEWS.pinChange = () => {
     ${pinDots(len, p.value.length)}
     <p class="error ${p.error ? '' : 'hidden'}">${esc(p.error)}</p>
     ${pinpad(left)}
+  </main>`;
+};
+
+// ---------------------------------------------------------------- الذهب (منفصل تماماً عن المال)
+const goldPlaceName = (id) => (S.goldPlaces.find((p) => p.id === id) || {}).name || 'مكان محذوف';
+function goldCostTag(e) {
+  const info = L.goldCostInfo(e);
+  if (!e.costUSD && !e.costAED) return '';
+  const parts = [];
+  if (e.costUSD && e.costAED) parts.push(`اشتريته بـ <span class="num">${money(e.costUSD, 'USD')}</span> ← <span class="num">${F.aed(e.costAED)}</span>`);
+  else if (e.costUSD) parts.push(`اشتريته بـ <span class="num">${money(e.costUSD, 'USD')}</span>`);
+  else parts.push(`اشتريته بـ <span class="num">${F.aed(e.costAED)}</span>`);
+  if (info.aedPerGram) parts.push(`الغرام <span class="num">${F.num(info.aedPerGram, 1)} د.إ</span>`);
+  else if (info.usdPerGram) parts.push(`الغرام <span class="num">${F.num(info.usdPerGram, 2)} $</span>`);
+  return `<span class="cost-tag">${parts.join(' · ')}</span>`;
+}
+function goldRow(e, act = 'goldMenu') {
+  const title = (e.kind === 'in' ? 'إضافة ذهب' : 'إخراج ذهب') + ' · ' + goldPlaceName(e.placeId);
+  const sub = 'عيار ' + e.karat + ' · ' + F.dateLabel(e.date, e.date.slice(0, 4) !== F.today().slice(0, 4)) + (e.note ? ' · ' + e.note : '');
+  const amt = e.kind === 'in' ? `<span class="num pos">+${F.grams(e.mg)}</span>` : `<span class="num">−${F.grams(e.mg)}</span>`;
+  return `<button type="button" class="tx" data-act="${act}" data-id="${esc(e.id)}">
+    <span class="tx-ico debt">${ICON.gold}</span>
+    <span class="tx-main" style="gap:3px"><span class="tx-title">${esc(title)}</span><span class="tx-sub">${esc(sub)}</span>${goldCostTag(e)}</span>
+    <span class="tx-amt">${amt}</span></button>`;
+}
+function goldCard() {
+  const ks = L.KARATS.filter((k) => (S.g.byKarat[k] || 0) > 0);
+  const chips = ks.map((k) => `<span class="tag warm">عيار ${k} · ${F.grams(S.g.byKarat[k])}</span>`).join('') || '<span class="hint">لم يُسجَّل ذهب بعد</span>';
+  return `<button type="button" class="card gold-card" data-act="go" data-to="gold">
+    <span class="gold-ico">${ICON.gold}</span>
+    <span class="acc-main"><span class="acc-name" style="font-size:15px">الذهب</span><span style="display:flex;gap:6px;flex-wrap:wrap">${chips}</span></span>
+    ${ICON.chev}</button>`;
+}
+
+VIEWS.gold = () => {
+  const ks = L.KARATS.filter((k) => (S.g.byKarat[k] || 0) > 0);
+  const tiles = ks.map((k) => `<div class="gold-tile"><span class="k">عيار ${k}</span><span class="w">${F.grams(S.g.byKarat[k])}</span></div>`).join('');
+  const places = S.goldPlaces.map((p) => {
+    const at = S.g.byPlace[p.id] || {};
+    const lines = L.KARATS.filter((k) => (at[k] || 0) > 0).map((k) => `<span>عيار ${k} · <b style="font-weight:600">${F.grams(at[k])}</b></span>`).join('');
+    return `<button type="button" class="row" data-act="goldPlaceMenu" data-id="${esc(p.id)}"><span style="font-weight:600;font-size:15px">${esc(p.name)}</span><span style="display:flex;flex-direction:column;align-items:flex-end;gap:2px;font-size:14px">${lines || '<span class="hint">لا ذهب هنا الآن</span>'}</span></button>`;
+  }).join('');
+  const moves = S.gold.filter((g) => !g.deleted).sort(L.byDateDesc());
+  return `<main class="screen">
+    ${topbar('الذهب')}
+    <section class="gold-hero"><span style="font-size:13px;color:var(--warm)">كل ذهبك</span>
+      ${tiles ? `<div class="gold-tiles">${tiles}</div>` : '<span style="font-size:14px">لم يُسجَّل ذهب بعد.</span>'}
+    </section>
+    <div class="grid2">
+      <button type="button" class="btn btn-secondary" data-act="goldAdd" style="min-height:52px;font-size:15px"><span style="color:var(--accent);display:inline-flex;width:18px">${ICON.plus}</span>إضافة ذهب</button>
+      <button type="button" class="btn btn-secondary" data-act="goldOut" style="min-height:52px;font-size:15px"><span style="color:var(--warm-dot);font-weight:600">−</span>إخراج ذهب</button>
+    </div>
+    <section class="section">
+      <div class="section-head"><h2 class="h2">الأماكن</h2><button type="button" class="link-btn" data-act="goldPlaceAdd">مكان جديد</button></div>
+      ${places ? `<div class="card rows">${places}</div>` : '<div class="card"><div class="empty">أضيفي أول مكان للذهب، مثلاً «عند سماح».</div></div>'}
+    </section>
+    <section class="section"><h2 class="h2">حركات الذهب</h2>
+      ${moves.length ? `<div class="card" style="padding:2px 14px">${moves.map((e) => goldRow(e)).join('')}</div>` : '<div class="card"><div class="empty">لا توجد حركات بعد.</div></div>'}
+    </section>
+    <p class="hint">الذهب وتكلفته منفصلان عن أموالك، ولا يدخلان في أي مجموع.</p>
+  </main>`;
+};
+
+function goldAvailable(d) {
+  const at = (S.g.byPlace[d.placeId] || {})[Number(d.karat)] || 0;
+  if (d.mode === 'edit') {
+    const old = S.gold.find((g) => g.id === d.id);
+    if (old && !old.deleted && old.placeId === d.placeId && old.karat === Number(d.karat)) return at + (old.kind === 'out' ? old.mg : -old.mg);
+  }
+  return at;
+}
+function goldHintsHtml(d) {
+  if (d.kind === 'out') return `المتاح في هذا المكان بهذا العيار: <span class="num">${F.grams(Math.max(0, goldAvailable(d)))}</span>`;
+  const mg = F.parseWeight(d.weightStr), usd = F.parseAmount(d.usdStr), aedV = F.parseAmount(d.aedStr);
+  const info = L.goldCostInfo({ mg: Number.isFinite(mg) && mg > 0 ? mg : 0, costUSD: Number.isFinite(usd) ? usd : 0, costAED: Number.isFinite(aedV) ? aedV : 0 });
+  const lines = [];
+  if (info.rate) lines.push(`سعر التحويل: <span class="num" style="font-weight:600">1 $ = ${F.num(info.rate, 4)} د.إ</span>`);
+  if (Number.isFinite(mg) && mg > 0 && info.aedPerGram) lines.push(`سعر الغرام: <span class="num" style="font-weight:600">${F.num(info.aedPerGram, 1)} د.إ</span>${info.usdPerGram ? ` (≈ <span class="num">${F.num(info.usdPerGram, 2)} $</span>)` : ''}`);
+  else if (Number.isFinite(mg) && mg > 0 && info.usdPerGram) lines.push(`سعر الغرام: <span class="num" style="font-weight:600">${F.num(info.usdPerGram, 2)} $</span>`);
+  return lines.join('<br>');
+}
+function updateGoldHints() {
+  const el = document.getElementById('gold-hints');
+  if (!el || !ui.gdraft) return;
+  const h = goldHintsHtml(ui.gdraft);
+  el.innerHTML = h;
+  el.classList.toggle('hidden', !h);
+}
+
+VIEWS.goldForm = () => {
+  const d = ui.gdraft;
+  const title = (d.mode === 'edit' ? 'تعديل ' : '') + (d.kind === 'in' ? 'إضافة ذهب' : 'إخراج ذهب');
+  const karats = `<div class="seg" role="group" aria-label="العيار">${L.KARATS.map((k) => `<button type="button" data-act="gset" data-k="karat" data-v="${k}" aria-pressed="${Number(d.karat) === k}">${k}</button>`).join('')}</div>`;
+  const placeOpts = S.goldPlaces.map((p) => `<option value="${esc(p.id)}" ${d.placeId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('') + '<option value="__new">+ مكان جديد…</option>';
+  const hints = goldHintsHtml(d);
+  return `<main class="screen no-tabs">
+    ${topbar(title, '<span class="spacer44"></span>', 'cancelGold')}
+    <div class="card fields">
+      <div class="field"><label for="g-w">الوزن</label><span style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><input id="g-w" data-gbind="weightStr" inputmode="decimal" placeholder="0" value="${esc(d.weightStr)}" style="font-size:20px;font-weight:600;max-width:140px" autocomplete="off"><span class="muted">غرام</span></span></div>
+      <div class="field stack"><span class="flabel">العيار</span>${karats}</div>
+      <div class="field"><label for="g-p">المكان</label><select id="g-p" data-gbind="placeId" data-rerender="1">${placeOpts}</select></div>
+      <div class="field"><label for="g-d">التاريخ</label><input id="g-d" type="date" data-gbind="date" value="${esc(d.date)}"></div>
+      <div class="field"><label for="g-n">ملاحظة</label><input id="g-n" data-gbind="note" value="${esc(d.note)}" placeholder="اختياري" maxlength="120"></div>
+    </div>
+    ${d.kind === 'in' ? `<h2 class="h-small">تكلفة الشراء (اختياري، للتذكير فقط)</h2>
+    <div class="card fields">
+      <div class="field"><label for="g-usd">أرسلتُ بالدولار</label><span style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><input id="g-usd" data-gbind="usdStr" inputmode="decimal" placeholder="0" value="${esc(d.usdStr)}" style="max-width:140px" autocomplete="off"><span class="muted">$</span></span></div>
+      <div class="field"><label for="g-aed">صار بالدرهم</label><span style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><input id="g-aed" data-gbind="aedStr" inputmode="decimal" placeholder="0" value="${esc(d.aedStr)}" style="max-width:140px" autocomplete="off"><span class="muted">د.إ</span></span></div>
+    </div>` : ''}
+    <div id="gold-hints" class="gold-info ${hints ? '' : 'hidden'}">${hints}</div>
+    ${d.kind === 'in' ? '<p class="hint">التكلفة تُحفظ للتذكير، ولا ينقص بسببها شيء من أرصدتك.</p>' : ''}
+    <p class="error ${ui.formError ? '' : 'hidden'}">${esc(ui.formError)}</p>
+    <div class="form-actions">
+      <button type="button" class="btn btn-primary" data-act="saveGold">حفظ</button>
+      ${d.mode === 'edit' ? `<button type="button" class="btn btn-danger" data-act="trashGoldForm">${ICON.trash}<span>نقل إلى المحذوفات</span></button>` : ''}
+    </div>
   </main>`;
 };
 
@@ -958,6 +1151,7 @@ async function pinKey(k) {
 }
 
 function showLock() {
+  if (ui.updateReady) { location.reload(); return; }
   ui.unlocked = false;
   ui.afterUnlock = route.name !== 'lock' && route.name !== 'boot' ? { route, stack } : null;
   closeSheet();
@@ -1019,6 +1213,14 @@ ACT.accRepay = (el) => {
   if (!has) return toast('لا يوجد دَين عليكِ لهذا الحساب.');
   accPreset('repay', id);
 };
+ACT.openPerson = (el) => go('person', { key: el.dataset.key });
+ACT.payPerson = (el) => {
+  const g = findGroup(el.dataset.key);
+  if (!g || !g.debts.length) return toast('لا يوجد دَين مفتوح هنا.');
+  ui.formError = '';
+  ui.draft = newDraft({ type: g.kind === 'payable' ? 'repay' : 'collect', debtId: g.debts[0].id, accountId: g.accountId, lockType: true, personKey: g.key });
+  go('opForm');
+};
 ACT.payDebt = (el) => {
   const d = S.c.debtMap.get(el.dataset.id);
   if (!d) return;
@@ -1035,6 +1237,10 @@ ACT.set = (el) => {
   d[el.dataset.k] = el.dataset.v;
   // جوال باي بالشيكل فقط: اختيار الدولار ينقل المكان إلى البنك
   if (el.dataset.k === 'currency' && el.dataset.v === 'USD' && d.place === 'jawwal' && d.type !== 'debt_open') d.place = 'bank';
+  if (el.dataset.k === 'debtId') {
+    const db = S.c.debtMap.get(el.dataset.v);
+    if (db) { d.currency = db.currency; if (db.currency === 'USD' && d.place === 'jawwal') d.place = 'bank'; }
+  }
   normalizeDraft(d, false);
   ui.formError = '';
   render();
@@ -1224,8 +1430,9 @@ ACT.exportBackup = () => openSheet({
   actions: [{ label: 'تجهيز الملف', kind: 'primary', fn: async (v, setError) => {
     if (!(await SEC.verifyPin(v || '', S.security))) { setError('الرمز غير صحيح.'); return false; }
     const data = {
-      app: 'hesabati', version: 1, exportedAt: new Date().toISOString(),
+      app: 'hesabati', version: 2, exportedAt: new Date().toISOString(),
       settings: S.settings, accounts: S.accounts, categories: S.categories, transactions: S.transactions,
+      gold: S.gold, goldPlaces: S.goldPlaces,
     };
     const enc = await SEC.encryptBackup(data, v);
     const name = 'hesabati-backup-' + F.today() + '.json';
@@ -1278,7 +1485,9 @@ async function onImportFile(file) {
       let data;
       try { data = await SEC.decryptBackup(parsed, v || ''); } catch (e) { setError('الرمز غير صحيح لهذه النسخة.'); return false; }
       const valid = data && data.app === 'hesabati' && Array.isArray(data.transactions) && Array.isArray(data.accounts) && Array.isArray(data.categories) && data.settings
-        && data.transactions.every((t) => t && typeof t.id === 'string' && Number.isInteger(t.amount) && L.TYPE_LABELS[t.type]);
+        && data.transactions.every((t) => t && typeof t.id === 'string' && Number.isInteger(t.amount) && L.TYPE_LABELS[t.type])
+        && (data.gold == null || (Array.isArray(data.gold) && data.gold.every((g) => g && typeof g.id === 'string' && Number.isInteger(g.mg) && (g.kind === 'in' || g.kind === 'out'))))
+        && (data.goldPlaces == null || Array.isArray(data.goldPlaces));
       if (!valid) { setError('محتوى النسخة غير مكتمل، ولم يتغيّر شيء.'); return false; }
       closeSheet();
       const count = data.transactions.filter((t) => !t.deleted).length;
@@ -1296,6 +1505,152 @@ async function onImportFile(file) {
     } }],
   });
 }
+
+// الذهب
+function newGoldDraft(kind) {
+  const last = S.gold.filter((g) => !g.deleted).sort(L.byDateDesc())[0];
+  return { mode: 'add', id: null, createdAt: null, kind, weightStr: '', karat: last ? last.karat : 21,
+    placeId: (last && S.goldPlaces.some((p) => p.id === last.placeId) ? last.placeId : (S.goldPlaces[0] || {}).id) || '',
+    date: F.today(), note: '', usdStr: '', aedStr: '' };
+}
+function addGoldPlace(after) {
+  openSheet({
+    title: 'مكان جديد للذهب',
+    input: { label: 'اسم المكان', placeholder: 'مثلاً عند سماح' },
+    actions: [{ label: 'إضافة', kind: 'primary', fn: async (v, setError) => {
+      const name = (v || '').trim().slice(0, 30);
+      if (!name) { setError('اكتبي اسم المكان.'); return false; }
+      if (S.goldPlaces.some((p) => p.name === name)) { setError('هذا المكان موجود.'); return false; }
+      const place = { id: uid('gp'), name, createdAt: Date.now() };
+      const list = [...S.goldPlaces, place];
+      await DB.commit({ meta: { goldPlaces: list } });
+      S.goldPlaces = list;
+      closeSheet();
+      if (after) after(place); else render();
+    } }],
+  });
+}
+function openGoldForm(kind) {
+  const go2 = () => { ui.formError = ''; ui.gdraft = newGoldDraft(kind); go('goldForm'); };
+  if (!S.goldPlaces.length) return addGoldPlace(() => go2());
+  go2();
+}
+ACT.goldAdd = () => openGoldForm('in');
+ACT.goldOut = () => {
+  if (!L.KARATS.some((k) => (S.g.byKarat[k] || 0) > 0)) return toast('لا يوجد ذهب مسجّل لإخراجه.');
+  openGoldForm('out');
+};
+ACT.goldPlaceAdd = () => addGoldPlace();
+ACT.cancelGold = () => { ui.gdraft = null; ui.formError = ''; back(); };
+ACT.gset = (el) => { ui.gdraft[el.dataset.k] = el.dataset.v; ui.formError = ''; render(); };
+ACT.saveGold = async (el) => {
+  const d = ui.gdraft;
+  const mg = F.parseWeight(d.weightStr);
+  if (!Number.isFinite(mg)) { ui.formError = 'اكتبي الوزن بالأرقام (حتى 3 أرقام بعد الفاصلة).'; return render(); }
+  let costUSD = null, costAED = null;
+  if (d.kind === 'in') {
+    if (String(d.usdStr || '').trim()) { costUSD = F.parseAmount(d.usdStr); if (!Number.isFinite(costUSD)) { ui.formError = 'اكتبي مبلغ الدولار بالأرقام.'; return render(); } }
+    if (String(d.aedStr || '').trim()) { costAED = F.parseAmount(d.aedStr); if (!Number.isFinite(costAED)) { ui.formError = 'اكتبي مبلغ الدرهم بالأرقام.'; return render(); } }
+    if (costUSD === 0) costUSD = null;
+    if (costAED === 0) costAED = null;
+  }
+  const old = d.id ? S.gold.find((g) => g.id === d.id) : null;
+  const entry = {
+    id: d.id || uid('g'), kind: d.kind, mg, karat: Number(d.karat), placeId: d.placeId, date: d.date,
+    note: (d.note || '').trim().slice(0, 120), costUSD, costAED,
+    createdAt: d.createdAt || Date.now(), updatedAt: Date.now(), deleted: !!(old && old.deleted),
+  };
+  const err = L.validateGold(entry, S.gold, S.goldPlaces);
+  if (err) { ui.formError = err; return render(); }
+  el.disabled = true;
+  await DB.commit({ put: { gold: [entry] } });
+  const i = S.gold.findIndex((g) => g.id === entry.id);
+  if (i >= 0) S.gold[i] = entry; else S.gold.push(entry);
+  recompute();
+  ui.gdraft = null; ui.formError = '';
+  toast(d.mode === 'edit' ? 'تم حفظ التعديل' : 'تم الحفظ');
+  back();
+};
+async function trashGold(id) {
+  const err = L.canDeleteGold(id, S.gold);
+  if (err) { openSheet({ title: 'لا يمكن الحذف الآن', text: err, cancelLabel: 'حسناً' }); return false; }
+  const e = { ...S.gold.find((g) => g.id === id), deleted: true, deletedAt: Date.now() };
+  await DB.commit({ put: { gold: [e] } });
+  S.gold = S.gold.map((g) => (g.id === id ? e : g));
+  recompute();
+  toast('نُقلت الحركة إلى المحذوفات', { label: 'تراجع', fn: () => restoreGold(id) });
+  return true;
+}
+async function restoreGold(id) {
+  const err = L.canRestoreGold(id, S.gold);
+  if (err) { openSheet({ title: 'لا يمكن الاسترجاع', text: err, cancelLabel: 'حسناً' }); return false; }
+  const e = { ...S.gold.find((g) => g.id === id), deleted: false };
+  delete e.deletedAt;
+  await DB.commit({ put: { gold: [e] } });
+  S.gold = S.gold.map((g) => (g.id === id ? e : g));
+  recompute();
+  toast('استُرجعت الحركة');
+  render();
+  return true;
+}
+ACT.trashGoldForm = async () => { const ok = await trashGold(ui.gdraft.id); if (ok) { ui.gdraft = null; back(); } };
+ACT.goldMenu = (el) => {
+  const e = S.gold.find((g) => g.id === el.dataset.id);
+  if (!e) return;
+  openSheet({
+    title: (e.kind === 'in' ? 'إضافة ذهب' : 'إخراج ذهب') + ' · ' + goldPlaceName(e.placeId),
+    html: `<p class="hint">عيار ${e.karat} · ${esc(F.dateLabel(e.date, true))}${e.note ? ' · ' + esc(e.note) : ''}</p><p style="font-size:22px;font-weight:600;color:var(--ink)"><span class="num">${F.grams(e.mg)}</span></p>${goldCostTag(e)}`,
+    actions: [
+      { label: 'تعديل', kind: 'primary', fn: () => {
+        ui.formError = '';
+        ui.gdraft = { mode: 'edit', id: e.id, createdAt: e.createdAt, kind: e.kind, weightStr: F.plainWeight(e.mg), karat: e.karat, placeId: e.placeId,
+          date: e.date, note: e.note || '', usdStr: e.costUSD ? F.plainNumber(e.costUSD) : '', aedStr: e.costAED ? F.plainNumber(e.costAED) : '' };
+        go('goldForm');
+      } },
+      { label: 'نقل إلى المحذوفات', kind: 'danger', fn: async () => { closeSheet(); const ok = await trashGold(e.id); if (ok) render(); } },
+    ],
+  });
+};
+ACT.trashGoldMenu = (el) => {
+  const e = S.gold.find((g) => g.id === el.dataset.id);
+  if (!e) return;
+  openSheet({
+    title: (e.kind === 'in' ? 'إضافة ذهب' : 'إخراج ذهب') + ' · ' + goldPlaceName(e.placeId),
+    html: `<p style="font-size:22px;font-weight:600;color:var(--ink)"><span class="num">${F.grams(e.mg)}</span> · عيار ${e.karat}</p>`,
+    actions: [{ label: 'استرجاع', kind: 'primary', fn: async () => { closeSheet(); await restoreGold(e.id); } }],
+  });
+};
+ACT.goldPlaceMenu = (el) => {
+  const p = S.goldPlaces.find((x) => x.id === el.dataset.id);
+  if (!p) return;
+  openSheet({
+    title: p.name,
+    input: { label: 'تعديل الاسم', value: p.name },
+    actions: [
+      { label: 'حفظ الاسم', kind: 'primary', fn: async (v, setError) => {
+        const name = (v || '').trim().slice(0, 30);
+        if (!name) { setError('اكتبي اسم المكان.'); return false; }
+        if (S.goldPlaces.some((x) => x.id !== p.id && x.name === name)) { setError('هذا الاسم موجود.'); return false; }
+        const list = S.goldPlaces.map((x) => (x.id === p.id ? { ...x, name } : x));
+        await DB.commit({ meta: { goldPlaces: list } });
+        S.goldPlaces = list;
+        render();
+      } },
+      { label: 'حذف المكان', kind: 'danger', fn: async () => {
+        if (S.gold.some((g) => g.placeId === p.id)) {
+          closeSheet();
+          openSheet({ title: 'لا يمكن حذف المكان', text: 'لهذا المكان حركات ذهب مسجّلة. يمكنك تعديل اسمه.', cancelLabel: 'حسناً' });
+          return;
+        }
+        const list = S.goldPlaces.filter((x) => x.id !== p.id);
+        await DB.commit({ meta: { goldPlaces: list } });
+        S.goldPlaces = list;
+        toast('حُذف المكان');
+        render();
+      } },
+    ],
+  });
+};
 
 // ---------------------------------------------------------------- أول تشغيل
 function startSetup() {
@@ -1362,6 +1717,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset.bindSetup && ui.setup) { ui.setup[el.dataset.bindSetup] = el.value; return; }
+  if (el.dataset.gbind && ui.gdraft) { ui.gdraft[el.dataset.gbind] = el.value; updateGoldHints(); return; }
   if (!el.dataset.bind || !ui.draft) return;
   ui.draft[el.dataset.bind] = el.value;
   if (el.dataset.bind === 'amountStr' || el.dataset.bind === 'rateStr') {
@@ -1376,6 +1732,15 @@ document.addEventListener('change', (e) => {
     const f = el.files && el.files[0];
     el.value = '';
     if (f) onImportFile(f);
+    return;
+  }
+  if (el.dataset.gbind && ui.gdraft) {
+    if (el.dataset.gbind === 'placeId' && el.value === '__new') {
+      el.value = ui.gdraft.placeId || '';
+      return addGoldPlace((p) => { ui.gdraft.placeId = p.id; render(); });
+    }
+    ui.gdraft[el.dataset.gbind] = el.value;
+    if (el.dataset.rerender) render();
     return;
   }
   if (!el.dataset.bind || !ui.draft) return;
@@ -1405,7 +1770,16 @@ async function loadState() {
 
 async function boot() {
   render();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) return;
+      // نسخة جديدة من التطبيق: نطبّقها فوراً إن لم تكوني في منتصف عملية
+      if (['boot', 'lock', 'install'].includes(route.name)) location.reload();
+      else { ui.updateReady = true; toast('نسخة جديدة من التطبيق جاهزة، وتُطبَّق عند الفتح القادم.'); }
+    });
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
   try {
     await loadState();
   } catch (e) {
