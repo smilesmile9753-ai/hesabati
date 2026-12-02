@@ -1,0 +1,1423 @@
+// حساباتي — الواجهات
+import * as L from './ledger.js';
+import * as F from './format.js';
+import * as DB from './store.js';
+import * as SEC from './security.js';
+
+const APP_VERSION = '1.0.1';
+const $app = document.getElementById('app');
+const { money, esc, PLACE_NAME, CUR_NAME, SYMBOL } = F;
+
+// ---------------------------------------------------------------- الحالة
+const S = { settings: null, security: null, accounts: [], categories: [], transactions: [], c: null };
+let route = { name: 'boot', params: {} };
+let stack = [];
+const ui = {
+  debtsTab: 'receivable', historyFilter: 'all', historyLimit: 150,
+  reportMonth: F.today().slice(0, 7), reportCur: 'ILS', catKind: 'expense',
+  unlocked: false, hiddenAt: 0, afterUnlock: null,
+  pin: null, setup: null, draft: null, formError: '', browserOk: false,
+};
+
+const uid = (p = 'id') => p + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const recompute = () => { S.c = L.compute(S); };
+const accName = (id) => (id === L.ME ? 'مالي' : (S.accounts.find((a) => a.id === id) || {}).name || 'حساب محذوف');
+const catName = (id) => (S.categories.find((c) => c.id === id) || {}).name || 'أخرى';
+const n = (minor, cur, sign) => `<span class="num${minor < 0 ? ' neg' : ''}">${money(minor, cur, sign)}</span>`;
+const nPlain = (minor, cur, sign, cls = '') => `<span class="num ${cls}">${money(minor, cur, sign)}</span>`;
+const pair = (o) => `<div class="amounts">${n(o.USD, 'USD')}${n(o.ILS, 'ILS')}</div>`;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+
+// ---------------------------------------------------------------- الأيقونات
+const I = (d, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${d}</svg>`;
+const ICON = {
+  home: I('<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>'),
+  others: I('<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.8-3 3-4.6 5.5-4.6s4.7 1.6 5.5 4.6M15.5 5.2a3 3 0 0 1 0 5.6M17 14.6c1.9.5 3.1 2 3.6 4.4"/>'),
+  debts: I('<path d="M7 7h12l-3-3M17 17H5l3 3"/>'),
+  reports: I('<path d="M5 20V11M12 20V5M19 20v-6"/>'),
+  plus: I('<path d="M12 6v12M6 12h12"/>', 'stroke-width="2"'),
+  settings: I('<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>'),
+  back: I('<path d="M10 6l6 6-6 6"/>'),
+  chev: I('<path d="M14 6l-6 6 6 6"/>', 'class="chev"'),
+  close: I('<path d="M6 6l12 12M18 6L6 18"/>'),
+  edit: I('<path d="M5 19h4L19 9l-4-4L5 15z"/>'),
+  down: I('<path d="M12 5v14M6 13l6 6 6-6"/>'),
+  up: I('<path d="M12 19V5M6 11l6-6 6 6"/>'),
+  swap: I('<path d="M7 7h12l-3-3M17 17H5l3 3"/>'),
+  cart: I('<path d="M5 8h14l-1.5 11h-11z"/><path d="M9 8a3 3 0 0 1 6 0"/>'),
+  check: I('<path d="M5 12l4 4 10-10"/>'),
+  lock: I('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
+  face: I('<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M9 9.5v1M15 9.5v1M12 9.5v3.5h-1M9.5 15.5c1.4 1 3.6 1 5 0"/>'),
+  del: I('<path d="M9 6h11v12H9l-5-6z"/><path d="M12.5 9.5l5 5M17.5 9.5l-5 5"/>'),
+  download: I('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>'),
+  upload: I('<path d="M12 15V4M7 9l5-5 5 5M5 20h14"/>'),
+  trash: I('<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>'),
+};
+
+// ---------------------------------------------------------------- التنقل
+function go(name, params = {}) { stack.push(route); route = { name, params }; render(true); }
+function replace(name, params = {}) { route = { name, params }; render(true); }
+function back() { route = stack.pop() || { name: 'home', params: {} }; render(true); }
+function tab(name) { stack = []; route = { name, params: {} }; render(true); }
+
+const TAB_OF = {
+  home: 'home', history: 'home', settings: 'home', categories: 'home', trash: 'home', rate: 'home',
+  others: 'others', account: 'others', debts: 'debts', debt: 'debts', reports: 'reports',
+};
+
+function render(scrollTop = false) {
+  const view = VIEWS[route.name] || VIEWS.home;
+  let html;
+  try { html = view(route.params || {}); } catch (e) { console.error(e); html = errorView(e); }
+  const t = TAB_OF[route.name];
+  $app.innerHTML = html + (t ? tabbar(t) : '');
+  if (scrollTop) window.scrollTo(0, 0);
+  const auto = $app.querySelector('[data-autofocus]');
+  if (auto && !isIOS()) auto.focus();
+}
+
+function tabbar(active) {
+  const item = (key, label, icon) => `<button type="button" data-act="tab" data-to="${key}" ${active === key ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></button>`;
+  return `<nav class="tabbar" aria-label="التنقل الرئيسي">
+    ${item('home', 'الرئيسية', ICON.home)}
+    ${item('others', 'حسابات الآخرين', ICON.others)}
+    <button type="button" data-act="newOp" aria-label="إضافة عملية"><span class="fab">${ICON.plus}</span></button>
+    ${item('debts', 'الديون', ICON.debts)}
+    ${item('reports', 'التقارير', ICON.reports)}
+  </nav>`;
+}
+
+const topbar = (title, right = '<span class="spacer44"></span>', backAct = 'back') =>
+  `<header class="topbar"><button type="button" class="icon-btn" data-act="${backAct}" aria-label="رجوع">${ICON.back}</button><h1>${esc(title)}</h1>${right}</header>`;
+
+function errorView(e) {
+  return `<main class="screen no-tabs"><div class="error">حدث خطأ غير متوقع في عرض هذه الصفحة. بياناتك لم تتأثر.</div><button class="btn btn-secondary" data-act="tab" data-to="home">العودة إلى الرئيسية</button></main>`;
+}
+
+// ---------------------------------------------------------------- الإشعارات والنوافذ
+let toastTimer = null;
+function toast(msg, action) {
+  document.querySelectorAll('.toast').forEach((t) => t.remove());
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.setAttribute('role', 'status');
+  el.textContent = msg;
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = action.label;
+    b.style.cssText = 'background:none;border:0;color:#9FD8CF;font-weight:600;margin-inline-start:12px;min-height:32px;font-size:14px';
+    b.onclick = () => { el.remove(); action.fn(); };
+    el.appendChild(b);
+  }
+  document.body.appendChild(el);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.remove(), action ? 6000 : 2600);
+}
+
+// openSheet({ title, text, input: {label, type, inputmode, value, placeholder}, actions: [{label, kind, fn, keepOpen}] })
+function openSheet(opt) {
+  closeSheet();
+  const bd = document.createElement('div');
+  bd.className = 'backdrop';
+  bd.id = 'sheet';
+  const sh = document.createElement('div');
+  sh.className = 'sheet';
+  sh.setAttribute('role', 'dialog');
+  sh.setAttribute('aria-modal', 'true');
+  if (opt.title) { const h = document.createElement('h3'); h.textContent = opt.title; sh.appendChild(h); }
+  if (opt.html) { const d = document.createElement('div'); d.innerHTML = opt.html; sh.appendChild(d); }
+  if (opt.text) { const p = document.createElement('p'); p.textContent = opt.text; sh.appendChild(p); }
+  let input = null, err = null;
+  if (opt.input) {
+    const wrap = document.createElement('div');
+    wrap.className = 'field stack';
+    wrap.style.borderBottom = '0';
+    const lab = document.createElement('label');
+    lab.textContent = opt.input.label || '';
+    lab.htmlFor = 'sheet-input';
+    lab.className = 'hint';
+    input = document.createElement('input');
+    input.id = 'sheet-input';
+    input.type = opt.input.type || 'text';
+    if (opt.input.inputmode) input.inputMode = opt.input.inputmode;
+    if (opt.input.autocomplete) input.autocomplete = opt.input.autocomplete;
+    input.value = opt.input.value || '';
+    input.placeholder = opt.input.placeholder || '';
+    input.style.minHeight = '48px';
+    wrap.append(lab, input);
+    sh.appendChild(wrap);
+  }
+  err = document.createElement('div');
+  err.className = 'error hidden';
+  sh.appendChild(err);
+  const setError = (m) => { err.textContent = m || ''; err.classList.toggle('hidden', !m); };
+  for (const a of opt.actions || []) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn ' + (a.kind === 'primary' ? 'btn-primary' : a.kind === 'danger' ? 'btn-danger' : 'btn-secondary');
+    b.textContent = a.label;
+    b.onclick = async () => {
+      if (b.disabled) return;
+      b.disabled = true;
+      try {
+        const r = a.fn ? await a.fn(input ? input.value : undefined, setError) : undefined;
+        if (r === false || a.keepOpen) { b.disabled = false; return; }
+        // لا نغلق نافذة جديدة فُتحت أثناء تنفيذ الإجراء
+        if (document.getElementById('sheet') === bd) closeSheet();
+      } catch (e) { console.error(e); setError('حدث خطأ. حاولي مرة أخرى.'); b.disabled = false; }
+    };
+    sh.appendChild(b);
+  }
+  if (opt.cancel !== false) {
+    const c = document.createElement('button');
+    c.type = 'button';
+    c.className = 'btn btn-secondary';
+    c.textContent = opt.cancelLabel || 'إلغاء';
+    c.onclick = closeSheet;
+    sh.appendChild(c);
+  }
+  bd.appendChild(sh);
+  bd.addEventListener('click', (e) => { if (e.target === bd) closeSheet(); });
+  document.body.appendChild(bd);
+  if (input && !isIOS()) input.focus();
+  return { setError, input };
+}
+function closeSheet() { document.getElementById('sheet')?.remove(); }
+
+// ---------------------------------------------------------------- الحفظ
+async function persistTx(tx) {
+  const err = L.validateTx(tx, S);
+  if (err) return err;
+  tx.updatedAt = Date.now();
+  await DB.commit({ put: { transactions: [tx] } });
+  const i = S.transactions.findIndex((t) => t.id === tx.id);
+  if (i >= 0) S.transactions[i] = tx; else S.transactions.push(tx);
+  recompute();
+  return null;
+}
+
+async function trashTx(id) {
+  const err = L.canDelete(id, S);
+  if (err) { openSheet({ title: 'لا يمكن الحذف الآن', text: err, cancelLabel: 'حسناً' }); return false; }
+  const tx = { ...S.transactions.find((t) => t.id === id), deleted: true, deletedAt: Date.now() };
+  await DB.commit({ put: { transactions: [tx] } });
+  S.transactions = S.transactions.map((t) => (t.id === id ? tx : t));
+  recompute();
+  toast('نُقلت العملية إلى المحذوفات', { label: 'تراجع', fn: () => restoreTx(id) });
+  return true;
+}
+
+async function restoreTx(id) {
+  const err = L.canRestore(id, S);
+  if (err) { openSheet({ title: 'لا يمكن الاسترجاع', text: err, cancelLabel: 'حسناً' }); return false; }
+  const tx = { ...S.transactions.find((t) => t.id === id), deleted: false };
+  delete tx.deletedAt;
+  await DB.commit({ put: { transactions: [tx] } });
+  S.transactions = S.transactions.map((t) => (t.id === id ? tx : t));
+  recompute();
+  toast('استُرجعت العملية وعادت الأرصدة كما كانت');
+  render();
+  return true;
+}
+
+async function saveSettings(patch) {
+  S.settings = { ...S.settings, ...patch };
+  await DB.commit({ meta: { settings: S.settings } });
+}
+async function saveSecurity(patch) {
+  S.security = { ...S.security, ...patch };
+  await DB.commit({ meta: { security: S.security } });
+}
+
+// ---------------------------------------------------------------- وصف العمليات
+function describe(t) {
+  const place = PLACE_NAME[t.place] || '';
+  let title = L.TYPE_LABELS[t.type], sub = '', icon = ICON.swap, ico = '', sign = 'never', cls = '';
+  const d = t.debtId ? S.c.debtMap.get(t.debtId) : null;
+  switch (t.type) {
+    case 'expense': title = catName(t.categoryId); sub = 'مصروف · ' + place; icon = ICON.cart; sign = 'neg'; break;
+    case 'income': title = catName(t.categoryId); sub = 'دخل · ' + place; icon = ICON.down; ico = 'in'; sign = 'pos'; break;
+    case 'transfer': title = 'نقل' + (t.owner && t.owner !== L.ME ? ' · ' + accName(t.owner) : ''); sub = 'من ' + place + ' إلى ' + PLACE_NAME[t.placeTo]; cls = 'muted'; break;
+    case 'deposit': title = 'إيداع في حساب ' + accName(t.accountId); sub = 'حسابات الآخرين · ' + place; icon = ICON.down; ico = 'in'; sign = 'pos'; break;
+    case 'withdraw': title = 'سحب من حساب ' + accName(t.accountId); sub = 'حسابات الآخرين · ' + place; icon = ICON.up; sign = 'neg'; break;
+    case 'borrow': title = 'استلاف من ' + accName(t.accountId); sub = 'دَين عليّ · ' + place; ico = 'debt'; cls = 'warm'; break;
+    case 'repay': title = 'إعادة إلى ' + accName(t.accountId); sub = 'سداد دَين · ' + place; icon = ICON.check; ico = 'debt'; break;
+    case 'lend': title = 'إقراض ' + (t.person || ''); sub = (t.owner && t.owner !== L.ME ? 'من مال ' + accName(t.owner) : 'من مالي') + ' · ' + place; icon = ICON.up; ico = 'debt'; sign = 'neg'; break;
+    case 'collect': title = 'دفعة من ' + (d ? d.person : 'مدين'); sub = 'سداد دَين · ' + place; icon = ICON.down; ico = 'in'; sign = 'pos'; break;
+    case 'opening': title = 'رصيد افتتاحي' + (t.owner && t.owner !== L.ME ? ' · ' + accName(t.owner) : ''); sub = place; icon = ICON.down; ico = 'in'; break;
+    case 'debt_open':
+      title = t.debtKind === 'receivable' ? 'دَين قائم على ' + (t.person || '') : 'دَين قائم عليّ لـ ' + accName(t.accountId);
+      sub = 'لا يغيّر أرصدة الأماكن'; ico = 'debt'; break;
+  }
+  if (t.rate && d && t.currency !== d.currency) sub += ' · بسعر ' + t.rate;
+  if (t.note) sub += ' · ' + t.note;
+  let amount;
+  if (sign === 'neg') amount = nPlain(-t.amount, t.currency);
+  else if (sign === 'pos') amount = nPlain(t.amount, t.currency, 'always', 'pos');
+  else amount = nPlain(t.amount, t.currency, 'never', cls === 'muted' ? 'muted' : '');
+  return { title, sub, icon, ico, amount };
+}
+
+function txRow(t, act = 'txMenu') {
+  const x = describe(t);
+  return `<button type="button" class="tx" data-act="${act}" data-id="${esc(t.id)}">
+    <span class="tx-ico ${x.ico}">${x.icon}</span>
+    <span class="tx-main"><span class="tx-title">${esc(x.title)}</span><span class="tx-sub">${esc(x.sub)}</span></span>
+    <span class="tx-amt">${x.amount}</span></button>`;
+}
+
+function txList(list, empty = 'لا توجد عمليات بعد.') {
+  if (!list.length) return `<div class="card"><div class="empty">${empty}</div></div>`;
+  return `<div class="card rows" style="padding:2px 14px">${list.map((t) => txRow(t)).join('')}</div>`;
+}
+
+function groupedTxList(list, act = 'txMenu') {
+  if (!list.length) return `<div class="card"><div class="empty">لا توجد عمليات هنا.</div></div>`;
+  let out = '', cur = null, buf = [];
+  const flush = () => { if (buf.length) out += `<h2 class="group-title">${esc(F.relativeDay(cur))}</h2><div class="card" style="padding:2px 14px">${buf.join('')}</div>`; buf = []; };
+  for (const t of list) {
+    if (t.date !== cur) { flush(); cur = t.date; }
+    buf.push(txRow(t, act));
+  }
+  flush();
+  return out;
+}
+
+const sortedActive = () => L.activeTx(S).sort(L.byDateDesc());
+
+// ---------------------------------------------------------------- الشاشات
+const VIEWS = {};
+
+VIEWS.boot = () => `<main class="lock"><div class="app-mark" aria-hidden="true">ح</div></main>`;
+
+// ---------- القفل
+function pinDots(len, filled) {
+  return `<div class="pin-dots" aria-hidden="true">${Array.from({ length: len }, (_, i) => `<i class="${i < filled ? 'on' : ''}"></i>`).join('')}</div>`;
+}
+function pinpad(left) {
+  const k = (v, label = v, cls = '', aria = '') => `<button type="button" class="${cls}" data-act="pin" data-k="${v}" ${aria ? `aria-label="${aria}"` : ''}>${label}</button>`;
+  const nums = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => k(d)).join('');
+  return `<div class="pinpad">${nums}${left || '<span></span>'}${k(0)}${k('del', ICON.del, 'ghost', 'حذف رقم')}</div>`;
+}
+
+VIEWS.lock = () => {
+  const p = ui.pin;
+  const sec = S.security;
+  const waiting = sec.lockUntil && Date.now() < sec.lockUntil;
+  const face = sec.faceIdCred
+    ? `<button type="button" class="btn btn-primary" data-act="faceUnlock">${ICON.face}<span>افتحي بـ Face ID</span></button>` : '';
+  return `<main class="lock">
+    <div class="app-mark" aria-hidden="true">ح</div>
+    <h1 class="title">حساباتي</h1>
+    <p class="muted" style="display:flex;align-items:center;gap:6px;font-size:14px"><span style="width:16px;height:16px;display:inline-flex">${ICON.lock}</span>اكتبي رمزك السري</p>
+    <div id="pin-area" style="display:flex;flex-direction:column;gap:16px;align-items:center;width:100%">
+      ${pinDots(sec.pinLength, p.value.length)}
+      <p class="error ${p.error || waiting ? '' : 'hidden'}" id="pin-err">${esc(waiting ? waitMsg() : p.error)}</p>
+      ${pinpad()}
+    </div>
+    <div style="width:100%;margin-top:auto">${face}</div>
+  </main>`;
+};
+function waitMsg() {
+  const s = Math.ceil((S.security.lockUntil - Date.now()) / 1000);
+  return 'محاولات كثيرة. انتظري ' + s + ' ثانية ثم حاولي مرة أخرى.';
+}
+
+// ---------- أول تشغيل
+VIEWS.install = () => `<main class="lock" style="gap:14px">
+  <div class="app-mark" aria-hidden="true">ح</div>
+  <h1 class="title">ثبّتي «حساباتي» أولاً</h1>
+  <p class="muted" style="text-align:center;line-height:1.8">حتى تُحفظ بياناتك داخل التطبيق نفسه، افتحيه من أيقونته على الشاشة الرئيسية، لا من Safari.</p>
+  <div class="card pad" style="width:100%;display:flex;flex-direction:column;gap:10px;font-size:15px;line-height:1.7">
+    <div>1. اضغطي زر <b>المشاركة</b> في أسفل Safari (مربع فيه سهم للأعلى).</div>
+    <div>2. اختاري <b>«إضافة إلى الشاشة الرئيسية»</b>.</div>
+    <div>3. اضغطي <b>«إضافة»</b>، ثم افتحي «حساباتي» من أيقونته الجديدة.</div>
+  </div>
+  <button type="button" class="link-btn" data-act="browserAnyway" style="margin-top:auto">المتابعة في المتصفح للتجربة فقط</button>
+</main>`;
+
+VIEWS.setup = () => {
+  const st = ui.setup;
+  const steps = ['pin', 'faceid', 'rate', 'balances'];
+  const idx = steps.indexOf(st.step);
+  const dots = idx >= 0 ? `<div class="steps" aria-hidden="true">${steps.map((s, i) => `<i class="${i <= idx ? 'on' : ''}"></i>`).join('')}</div>` : '';
+  if (st.step === 'welcome') {
+    return `<main class="lock" style="justify-content:center">
+      <div class="app-mark" aria-hidden="true">ح</div>
+      <h1 class="title">أهلاً بكِ في حساباتي</h1>
+      <p class="muted" style="text-align:center;line-height:1.8;max-width:320px">أموالك الشخصية، وحسابات الآخرين، والديون، بالدولار والشيكل، كلٌّ في مكانه. بياناتك تبقى على هذا الهاتف فقط.</p>
+      <div style="width:100%;margin-top:24px"><button type="button" class="btn btn-primary" data-act="setupNext">ابدئي</button></div>
+    </main>`;
+  }
+  if (st.step === 'pin') {
+    const p = ui.pin;
+    const confirm = p.mode === 'confirm';
+    const len = confirm ? p.first.length : 6;
+    const ok = !confirm && p.value.length >= 4
+      ? `<button type="button" class="ghost" data-act="pin" data-k="ok" style="font-weight:600">تم</button>` : '';
+    return `<main class="lock">
+      ${dots}
+      <h1 class="title" style="font-size:22px">${confirm ? 'أعيدي كتابة الرمز' : 'اختاري رمزاً سرياً'}</h1>
+      <p class="muted" style="text-align:center;font-size:14px">${confirm ? 'للتأكد من أنه صحيح.' : 'من 4 إلى 6 أرقام، ثم اضغطي «تم». احفظيه في مكان آمن، فلا يمكن استعادته.'}</p>
+      ${pinDots(len, p.value.length)}
+      <p class="error ${p.error ? '' : 'hidden'}">${esc(p.error)}</p>
+      ${pinpad(ok)}
+    </main>`;
+  }
+  if (st.step === 'faceid') {
+    return `<main class="lock" style="justify-content:center">
+      ${dots}
+      <div class="app-mark" aria-hidden="true" style="background:var(--accent-soft);color:var(--accent)"><span style="width:44px;height:44px;display:inline-flex">${ICON.face}</span></div>
+      <h1 class="title" style="font-size:22px">فتح التطبيق بـ Face ID</h1>
+      <p class="muted" style="text-align:center;line-height:1.8">أسرع من كتابة الرمز في كل مرة. يبقى الرمز السري احتياطاً.</p>
+      <p class="error ${st.error ? '' : 'hidden'}">${esc(st.error || '')}</p>
+      <div style="width:100%;display:flex;flex-direction:column;gap:10px;margin-top:16px">
+        <button type="button" class="btn btn-primary" data-act="setupFace">تفعيل Face ID</button>
+        <button type="button" class="btn btn-secondary" data-act="setupNext">لاحقاً</button>
+      </div>
+    </main>`;
+  }
+  if (st.step === 'rate') {
+    return `<main class="screen no-tabs" style="padding-top:calc(var(--safe-top) + 40px)">
+      ${dots}
+      <h1 class="title" style="text-align:center">سعر صرف الدولار</h1>
+      <p class="muted" style="text-align:center">يُستخدم فقط لحساب «المجموع التقريبي». تستطيعين تغييره من الإعدادات في أي وقت.</p>
+      <div class="card fields"><div class="field"><label for="rate">1 $ =</label><input id="rate" data-bind-setup="rate" inputmode="decimal" placeholder="مثلاً 3.70" value="${esc(st.rate || '')}" data-autofocus><span class="muted">₪</span></div></div>
+      <p class="error ${st.error ? '' : 'hidden'}">${esc(st.error || '')}</p>
+      <button type="button" class="btn btn-primary" data-act="setupNext">التالي</button>
+    </main>`;
+  }
+  if (st.step === 'balances') {
+    const f = (key, label) => `<div class="field"><label for="${key}">${label}</label><input id="${key}" data-bind-setup="${key}" inputmode="decimal" placeholder="0" value="${esc(st[key] || '')}"></div>`;
+    return `<main class="screen no-tabs" style="padding-top:calc(var(--safe-top) + 40px)">
+      ${dots}
+      <h1 class="title" style="text-align:center">أموالك الشخصية الآن</h1>
+      <p class="muted" style="text-align:center;line-height:1.7">اكتبي ما يخصّكِ أنتِ فقط في كل مكان. أموال الآخرين والديون تضيفينها بعد قليل من صفحاتها. يمكن ترك أي خانة فارغة.</p>
+      <div class="card fields">
+        ${f('bankUSD', 'البنك · دولار $')}
+        ${f('bankILS', 'البنك · شيكل ₪')}
+        ${f('jawwalILS', 'جوال باي · شيكل ₪')}
+      </div>
+      <p class="error ${st.error ? '' : 'hidden'}">${esc(st.error || '')}</p>
+      <button type="button" class="btn btn-primary" data-act="setupFinish">إنهاء والبدء</button>
+    </main>`;
+  }
+  return '';
+};
+
+// ---------- الرئيسية
+VIEWS.home = () => {
+  const c = S.c;
+  const rate = S.settings.rate;
+  const tc = S.settings.totalCurrency || 'USD';
+  const approx = L.approxTotal(c.net, rate, tc);
+  const recent = sortedActive().slice(0, 5);
+  const banner = isIOS() && !isStandalone()
+    ? `<div class="error">أنتِ تستخدمين التطبيق من Safari. البيانات هنا منفصلة عن التطبيق المثبّت على الشاشة الرئيسية.</div>` : '';
+  const place = (key, cur) => `<button type="button" class="mini" data-act="placeInfo" data-place="${key}" data-cur="${cur}" style="text-align:right"><span class="lbl">${PLACE_NAME[key]} · ${CUR_NAME[cur]}</span><span class="val">${n(c.places[key][cur], cur)}</span></button>`;
+  return `<main class="screen">
+    <header class="topbar"><h1 class="title" style="text-align:right">حساباتي</h1><button type="button" class="icon-btn" data-act="go" data-to="settings" aria-label="الإعدادات">${ICON.settings}</button></header>
+    ${banner}
+    <section class="hero" aria-label="صافي أموالي">
+      <span class="lbl">صافي أموالي</span>
+      <div class="hero-pair">
+        <div><span class="sub">بالدولار</span><span class="big">${n(c.net.USD, 'USD')}</span></div>
+        <span class="vline"></span>
+        <div><span class="sub">بالشيكل</span><span class="big">${n(c.net.ILS, 'ILS')}</span></div>
+      </div>
+      <div class="hero-foot">
+        <div style="display:flex;flex-direction:column;gap:2px"><span class="sub">المجموع التقريبي · بسعر ${esc(String(rate))}</span><span style="font-size:18px;font-weight:500"><span class="num">≈ ${money(Number.isFinite(approx) ? Math.round(approx / 100) * 100 : approx, tc)}</span></span></div>
+        <button type="button" class="hero-btn" data-act="toggleTotal" aria-label="تبديل عملة المجموع"><span class="num">${tc === 'USD' ? '$ ⇄ ₪' : '₪ ⇄ $'}</span></button>
+      </div>
+    </section>
+    <section class="card rows">
+      <div class="row"><span class="row-label"><span class="dot" style="background:var(--accent)"></span><b style="font-weight:600">أموالي الشخصية</b></span>${pair(c.personal)}</div>
+      <button type="button" class="row" data-act="tab" data-to="others"><span class="row-label"><span class="dot" style="background:var(--faint)"></span>محفوظ للآخرين</span>${pair(c.heldForOthers)}</button>
+      <button type="button" class="row" data-act="debtsTab" data-tab="receivable"><span class="row-label"><span class="dot" style="background:#5FA89E"></span>لي عند الناس</span>${pair(c.receivableMine)}</button>
+      <button type="button" class="row" data-act="debtsTab" data-tab="payable"><span class="row-label"><span class="dot" style="background:var(--warm-dot)"></span>عليّ</span>${pair(c.payable)}</button>
+    </section>
+    <section class="section">
+      <h2 class="h2">أماكن المال</h2>
+      <div class="grid3">${place('bank', 'USD')}${place('bank', 'ILS')}${place('jawwal', 'ILS')}</div>
+    </section>
+    <section class="section">
+      <div class="section-head"><h2 class="h2">آخر العمليات</h2><button type="button" class="link-btn" data-act="go" data-to="history">عرض الكل</button></div>
+      ${txList(recent, 'لا توجد عمليات بعد. اضغطي زر + لإضافة أول عملية.')}
+    </section>
+  </main>`;
+};
+
+// ---------- حسابات الآخرين
+VIEWS.others = () => {
+  const c = S.c;
+  const cards = S.accounts.map((a) => {
+    const x = c.accounts[a.id];
+    const tags = [];
+    for (const cur of L.CURRENCIES) if (x.owedByMe[cur]) tags.push(`<span class="tag warm">دَين عليّ ${nPlain(x.owedByMe[cur], cur)}</span>`);
+    for (const cur of L.CURRENCIES) if (x.lentFromHer[cur]) tags.push(`<span class="tag">مُقرَض من هذا الحساب ${nPlain(x.lentFromHer[cur], cur)}</span>`);
+    return `<button type="button" class="acc-card" data-act="openAccount" data-id="${esc(a.id)}">
+      <span class="avatar" aria-hidden="true">${esc((a.name.trim()[0] || '؟'))}</span>
+      <span class="acc-main"><span class="acc-name">${esc(a.name)}</span>${pair(x.fullRight)}${tags.length ? `<span style="display:flex;gap:6px;flex-wrap:wrap">${tags.join('')}</span>` : ''}</span>
+      ${ICON.chev}</button>`;
+  }).join('');
+  return `<main class="screen">
+    <header class="topbar"><h1 class="title" style="text-align:right">حسابات الآخرين</h1><button type="button" class="pill-btn" data-act="go" data-to="accountNew">${ICON.plus}حساب جديد</button></header>
+    <section class="card rows">
+      <div class="row"><b style="font-weight:600">حقوقهم الكاملة</b>${pair(c.fullRightTotal)}</div>
+      <div class="row" style="font-size:13px;color:var(--muted)"><span>منها محفوظ فعلياً عندي</span>${pair(c.heldForOthers)}</div>
+    </section>
+    <div style="display:flex;flex-direction:column;gap:10px">${cards || `<div class="card"><div class="empty">لا توجد حسابات بعد. أضيفي أول حساب من زر «حساب جديد».</div></div>`}</div>
+  </main>`;
+};
+
+VIEWS.account = ({ id }) => {
+  const a = S.accounts.find((x) => x.id === id);
+  if (!a) return errorView();
+  const x = S.c.accounts[id];
+  const list = sortedActive().filter((t) => t.accountId === id || t.owner === id || (t.debtId && (S.c.debtMap.get(t.debtId) || {}).owner === id));
+  const dash = '<span class="muted">—</span>';
+  const pr = (o) => `<div class="amounts">${o.USD ? n(o.USD, 'USD') : dash}${o.ILS ? n(o.ILS, 'ILS') : dash}</div>`;
+  const tile = (act, label, icon, color) => `<button type="button" class="action-tile" data-act="${act}" data-id="${esc(id)}"><span style="color:${color};display:inline-flex">${icon}</span>${label}</button>`;
+  return `<main class="screen">
+    ${topbar(a.name, `<button type="button" class="icon-btn" data-act="go" data-to="accountEdit" data-id="${esc(id)}" aria-label="تعديل الحساب">${ICON.edit}</button>`)}
+    <section class="hero"><span class="lbl">الحق الكامل</span>
+      <div class="hero-pair"><div><span class="big">${n(x.fullRight.USD, 'USD')}</span></div><span class="vline"></span><div><span class="big">${n(x.fullRight.ILS, 'ILS')}</span></div></div>
+    </section>
+    <section class="card rows">
+      <div class="row"><span>محفوظ عندي</span>${pr(x.held)}</div>
+      <div class="row"><span>دَين عليّ</span>${pr(x.owedByMe)}</div>
+      <div class="row"><span>مُقرَض من هذا الحساب</span>${pr(x.lentFromHer)}</div>
+    </section>
+    <div class="grid4">
+      ${tile('accDeposit', 'إيداع', ICON.down, 'var(--accent)')}
+      ${tile('accWithdraw', 'سحب', ICON.up, 'var(--accent)')}
+      ${tile('accBorrow', 'استلاف', ICON.swap, 'var(--warm-dot)')}
+      ${tile('accRepay', 'إعادة', ICON.check, 'var(--warm-dot)')}
+    </div>
+    <section class="section"><h2 class="h2">عمليات الحساب</h2>${txList(list, 'لا توجد عمليات لهذا الحساب بعد.')}</section>
+  </main>`;
+};
+
+VIEWS.accountNew = () => {
+  const d = ui.draft;
+  const f = (key, label) => `<div class="field"><label for="${key}">${label}</label><input id="${key}" data-bind="${key}" inputmode="decimal" placeholder="0" value="${esc(d[key] || '')}"></div>`;
+  return `<main class="screen no-tabs">
+    ${topbar('حساب جديد')}
+    <div class="card fields"><div class="field stack"><label for="accName" class="flabel">اسم الحساب</label><input id="accName" data-bind="name" value="${esc(d.name || '')}" placeholder="الاسم كما تريدين أن يظهر" data-autofocus maxlength="40"></div></div>
+    <h2 class="h-small">المحفوظ عندك لهذا الحساب الآن (اختياري)</h2>
+    <div class="card fields">${f('bankUSD', 'البنك · دولار $')}${f('bankILS', 'البنك · شيكل ₪')}${f('jawwalILS', 'جوال باي · شيكل ₪')}</div>
+    <p class="hint">إن كان عليكِ دَين قديم لهذا الحساب، أضيفيه بعد ذلك من «الديون» ثم «دَين قائم».</p>
+    <p class="error ${ui.formError ? '' : 'hidden'}">${esc(ui.formError)}</p>
+    <button type="button" class="btn btn-primary" data-act="saveAccount">حفظ الحساب</button>
+  </main>`;
+};
+
+VIEWS.accountEdit = ({ id }) => {
+  const a = S.accounts.find((x) => x.id === id);
+  if (!a) return errorView();
+  return `<main class="screen no-tabs">
+    ${topbar('تعديل الحساب')}
+    <div class="card fields"><div class="field stack"><label for="accName" class="flabel">اسم الحساب</label><input id="accName" value="${esc(a.name)}" maxlength="40"></div></div>
+    <p class="error ${ui.formError ? '' : 'hidden'}">${esc(ui.formError)}</p>
+    <button type="button" class="btn btn-primary" data-act="renameAccount" data-id="${esc(id)}">حفظ الاسم</button>
+    <button type="button" class="btn btn-danger" data-act="deleteAccount" data-id="${esc(id)}">حذف الحساب</button>
+  </main>`;
+};
+
+// ---------- الديون
+function debtCard(d) {
+  const who = d.kind === 'receivable' ? d.person : accName(d.accountId);
+  const tags = [];
+  if (d.kind === 'receivable') tags.push(d.owner === L.ME ? '<span class="tag">من مالي</span>' : `<span class="tag green">من مال ${esc(accName(d.owner))} · لا يدخل في صافيك</span>`);
+  else tags.push('<span class="tag warm">عليّ</span>');
+  if (d.closed) tags.push('<span class="tag green">مسدَّد</span>');
+  const pct = d.principal ? Math.max(0, Math.min(100, Math.round((d.paid / d.principal) * 100))) : 0;
+  const payBtn = d.closed ? '' : `<button type="button" class="icon-btn" data-act="payDebt" data-id="${esc(d.id)}" aria-label="تسجيل دفعة">${ICON.plus}</button>`;
+  const count = d.payments.length;
+  const meta = count ? (count === 1 ? 'دفعة واحدة' : count === 2 ? 'دفعتان' : count + ' دفعات') : 'لا دفعات بعد';
+  return `<article class="card debt-card ${d.kind === 'receivable' && d.owner !== L.ME ? 'foreign' : ''}">
+    <div class="debt-top"><button type="button" class="debt-who" data-act="openDebt" data-id="${esc(d.id)}" style="background:none;border:0;padding:0;min-height:44px;text-align:right"><b>${esc(who)}</b>${tags.join('')}</button>${payBtn}</div>
+    <div class="debt-mid"><span>${d.closed ? 'المبلغ' : 'متبقٍ'} <span class="num big">${money(d.closed ? d.principal : d.remaining, d.currency)}</span></span><span>${d.closed ? '' : 'من أصل ' + nPlain(d.principal, d.currency) + ' · '}${meta}</span></div>
+    ${d.closed ? '' : `<div class="progress" aria-label="نسبة السداد ${pct}%"><i style="width:${pct}%"></i></div>`}
+  </article>`;
+}
+
+VIEWS.debts = () => {
+  const c = S.c;
+  const t = ui.debtsTab;
+  const seg = (k, label) => `<button type="button" data-act="debtsTab" data-tab="${k}" aria-pressed="${t === k}">${label}</button>`;
+  let list = c.debts.filter((d) => (t === 'closed' ? d.closed : !d.closed && d.kind === t));
+  list.sort(L.byDateDesc());
+  let summary = '';
+  if (t === 'receivable') summary = `<section class="card pad" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><div style="display:flex;flex-direction:column"><b style="font-weight:600;font-size:14px">المتبقي لي</b><span class="hint">من مالي فقط</span></div><div class="amounts pos" style="font-size:16px;font-weight:600">${nPlain(c.receivableMine.USD, 'USD', 'never', 'pos')}${nPlain(c.receivableMine.ILS, 'ILS', 'never', 'pos')}</div></section>`;
+  if (t === 'payable') summary = `<section class="card pad" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><b style="font-weight:600;font-size:14px">المتبقي عليّ</b><div class="amounts" style="font-size:16px;font-weight:600;color:var(--warm)">${nPlain(c.payable.USD, 'USD')}${nPlain(c.payable.ILS, 'ILS')}</div></section>`;
+  const empty = { receivable: 'لا توجد ديون لكِ عند أحد الآن.', payable: 'لا توجد ديون عليكِ الآن.', closed: 'لا توجد ديون مسدَّدة بعد.' }[t];
+  return `<main class="screen">
+    <header class="topbar"><h1 class="title" style="text-align:right">الديون</h1><button type="button" class="pill-btn" data-act="newDebtOpen">${ICON.plus}دَين قائم</button></header>
+    <div class="seg" role="group" aria-label="نوع الديون">${seg('receivable', 'لي عند الناس')}${seg('payable', 'عليّ')}${seg('closed', 'مسدَّدة')}</div>
+    ${summary}
+    <div style="display:flex;flex-direction:column;gap:10px">${list.map(debtCard).join('') || `<div class="card"><div class="empty">${empty}</div></div>`}</div>
+  </main>`;
+};
+
+VIEWS.debt = ({ id }) => {
+  const d = S.c.debtMap.get(id);
+  if (!d) return errorView();
+  const who = d.kind === 'receivable' ? d.person : accName(d.accountId);
+  const pct = d.principal ? Math.max(0, Math.min(100, Math.round((d.paid / d.principal) * 100))) : 0;
+  const payments = d.payments.map((p) => p.tx);
+  return `<main class="screen">
+    ${topbar(who)}
+    <section class="hero">
+      <span class="lbl">${d.closed ? 'دَين مسدَّد بالكامل' : 'المتبقي'}</span>
+      <span style="font-size:30px;font-weight:600"><span class="num">${money(d.closed ? 0 : d.remaining, d.currency)}</span></span>
+      <div class="progress" style="background:rgba(255,255,255,.2)"><i style="width:${pct}%;background:#fff"></i></div>
+      <div class="hero-foot" style="font-size:13px"><span>الأصل <span class="num">${money(d.principal, d.currency)}</span></span><span>المدفوع <span class="num">${money(d.paid, d.currency)}</span></span></div>
+    </section>
+    <section class="card rows">
+      <div class="row"><span class="muted">النوع</span><span>${d.kind === 'receivable' ? 'دَين لي عند ' + esc(d.person) : 'دَين عليّ لحساب ' + esc(accName(d.accountId))}</span></div>
+      ${d.kind === 'receivable' ? `<div class="row"><span class="muted">صاحب المال</span><span>${d.owner === L.ME ? 'مالي' : esc(accName(d.owner))}</span></div>` : ''}
+      <div class="row"><span class="muted">التاريخ</span><span>${esc(F.dateLabel(d.date, true))}</span></div>
+      ${d.note ? `<div class="row"><span class="muted">ملاحظة</span><span>${esc(d.note)}</span></div>` : ''}
+    </section>
+    ${d.closed ? '' : `<button type="button" class="btn btn-primary" data-act="payDebt" data-id="${esc(d.id)}">${ICON.plus}<span>تسجيل دفعة</span></button>`}
+    <button type="button" class="btn btn-secondary" data-act="txMenu" data-id="${esc(d.id)}">خيارات الدَّين (تعديل أو حذف)</button>
+    <section class="section"><h2 class="h2">الدفعات</h2>${txList(payments, 'لا دفعات بعد.')}</section>
+  </main>`;
+};
+
+// ---------- نموذج العملية
+function openDebtsFor(kind, extraId) {
+  return S.c.debts.filter((d) => d.kind === kind && (!d.closed || d.id === extraId));
+}
+function debtOptionLabel(d) {
+  const rest = money(d.remaining, d.currency);
+  if (d.kind === 'receivable') return `${d.person} · متبقٍ ${rest}${d.owner !== L.ME ? ' · من مال ' + accName(d.owner) : ''}`;
+  return `${accName(d.accountId)} · متبقٍ ${rest} · ${F.dateLabel(d.date)}`;
+}
+
+function newDraft(preset = {}) {
+  const d = {
+    mode: 'add', id: null, createdAt: null, locked: !!preset.lockType,
+    type: preset.type || 'expense', amountStr: '', currency: ui.lastCurrency || 'ILS', place: ui.lastPlace || 'bank', placeTo: 'jawwal',
+    categoryId: null, accountId: preset.accountId || (S.accounts[0] || {}).id || null, owner: preset.owner || L.ME,
+    person: '', debtId: preset.debtId || null, rateStr: String(S.settings.rate || ''), date: F.today(), note: '',
+    debtKind: preset.debtKind || 'receivable',
+  };
+  normalizeDraft(d, true);
+  return d;
+}
+
+function draftFromTx(t) {
+  const d = {
+    mode: 'edit', id: t.id, createdAt: t.createdAt, locked: true, type: t.type,
+    amountStr: F.plainNumber(t.amount), currency: t.currency, place: t.place || 'bank', placeTo: t.placeTo || 'jawwal',
+    categoryId: t.categoryId || null, accountId: t.accountId || (S.accounts[0] || {}).id || null, owner: t.owner || L.ME,
+    person: t.person || '', debtId: t.debtId || null, rateStr: t.rate ? String(t.rate) : String(S.settings.rate || ''),
+    date: t.date, note: t.note || '', debtKind: t.debtKind || 'receivable',
+  };
+  normalizeDraft(d, false);
+  return d;
+}
+
+function normalizeDraft(d, fresh) {
+  const ty = d.type;
+  if (ty === 'expense' || ty === 'income') {
+    const ok = S.categories.find((c) => c.id === d.categoryId && c.kind === ty);
+    if (!ok) d.categoryId = (S.categories.find((c) => c.kind === ty) || {}).id || null;
+  }
+  if (['deposit', 'withdraw', 'borrow'].includes(ty) || (ty === 'debt_open' && d.debtKind === 'payable')) {
+    if (!S.accounts.find((a) => a.id === d.accountId)) d.accountId = (S.accounts[0] || {}).id || null;
+  }
+  if (ty === 'repay' || ty === 'collect') {
+    const kind = ty === 'repay' ? 'payable' : 'receivable';
+    const list = openDebtsFor(kind, d.mode === 'edit' ? d.debtId : null);
+    let debt = list.find((x) => x.id === d.debtId);
+    if (!debt && d.mode === 'add' && d.accountId && ty === 'repay') debt = list.find((x) => x.accountId === d.accountId);
+    if (!debt) debt = list[0];
+    d.debtId = debt ? debt.id : null;
+    if (debt) {
+      if (ty === 'repay') d.accountId = debt.accountId; else d.owner = debt.owner;
+      if (fresh && d.mode === 'add') d.currency = debt.currency;
+    }
+  }
+  const ownerMatters = ['transfer', 'lend', 'opening', 'collect'].includes(ty) || (ty === 'debt_open' && d.debtKind === 'receivable');
+  if (!ownerMatters || !S.accounts.find((a) => a.id === d.owner)) d.owner = L.ME;
+  if (ty === 'transfer') {
+    d.currency = 'ILS';
+    d.placeTo = d.place === 'bank' ? 'jawwal' : 'bank';
+  }
+  if (ty !== 'debt_open' && d.place === 'jawwal') d.currency = 'ILS';
+}
+
+function buildTx(d) {
+  const amount = F.parseAmount(d.amountStr);
+  if (!Number.isFinite(amount)) return { error: 'اكتبي المبلغ بالأرقام (حتى رقمين بعد الفاصلة).' };
+  const old = d.id ? S.transactions.find((t) => t.id === d.id) : null;
+  const tx = {
+    id: d.id || uid('t'), type: d.type, amount, currency: d.currency, date: d.date,
+    note: (d.note || '').trim().slice(0, 120), createdAt: d.createdAt || Date.now(), deleted: false,
+  };
+  if (old && old.deleted) tx.deleted = true;
+  if (d.type !== 'debt_open') tx.place = d.place;
+  switch (d.type) {
+    case 'expense': case 'income': tx.categoryId = d.categoryId; break;
+    case 'transfer': tx.placeTo = d.placeTo; tx.owner = d.owner; break;
+    case 'deposit': case 'withdraw': case 'borrow': tx.accountId = d.accountId; break;
+    case 'opening': tx.owner = d.owner; break;
+    case 'lend': tx.owner = d.owner; tx.person = (d.person || '').trim().slice(0, 40); break;
+    case 'repay': case 'collect': {
+      const debt = S.c.debtMap.get(d.debtId);
+      tx.debtId = d.debtId;
+      if (debt) { if (d.type === 'repay') tx.accountId = debt.accountId; else tx.owner = debt.owner; }
+      if (debt && debt.currency !== d.currency) {
+        const r = F.parseRate(d.rateStr);
+        if (!Number.isFinite(r)) return { error: 'اكتبي سعر الصرف لهذه الدفعة بالأرقام، مثلاً 3.70' };
+        tx.rate = r;
+      }
+      break;
+    }
+    case 'debt_open':
+      tx.debtKind = d.debtKind;
+      if (d.debtKind === 'receivable') { tx.person = (d.person || '').trim().slice(0, 40); tx.owner = d.owner; }
+      else tx.accountId = d.accountId;
+      break;
+  }
+  return { tx };
+}
+
+function convHint(d) {
+  if (!(d.type === 'repay' || d.type === 'collect')) return '';
+  const debt = S.c.debtMap.get(d.debtId);
+  if (!debt || debt.currency === d.currency) return '';
+  const a = F.parseAmount(d.amountStr), r = F.parseRate(d.rateStr);
+  if (!Number.isFinite(a) || !Number.isFinite(r)) return 'تُخصم من الدَّين بعد التحويل.';
+  return 'تُخصم من الدَّين: ' + money(L.convert(a, d.currency, debt.currency, r), debt.currency);
+}
+
+VIEWS.opForm = () => {
+  const d = ui.draft;
+  const ty = d.type;
+  const seg = (k, opts) => `<div class="seg" role="group">${opts.map(([v, label, dis]) => `<button type="button" data-act="set" data-k="${k}" data-v="${v}" aria-pressed="${d[k] === v}" ${dis ? 'disabled' : ''}>${label}</button>`).join('')}</div>`;
+  const select = (k, label, options, empty) => options.length
+    ? `<div class="field"><label for="f-${k}">${label}</label><select id="f-${k}" data-bind="${k}" data-rerender="1">${options.map(([v, t]) => `<option value="${esc(v)}" ${d[k] === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div>`
+    : `<div class="field"><span class="flabel">${label}</span><span class="hint">${empty}</span></div>`;
+  const ownerOpts = [[L.ME, 'مالي'], ...S.accounts.map((a) => ['' + a.id, 'مال ' + a.name])];
+  const accOpts = S.accounts.map((a) => [a.id, a.name]);
+  let blocked = '';
+  const rows = [];
+
+  if (ty === 'debt_open') {
+    rows.push(`<div class="field" style="border:0"><span class="flabel">نوع الدَّين</span></div>${seg('debtKind', [['receivable', 'لي عند شخص'], ['payable', 'عليّ لحساب']])}`);
+  }
+  if (['deposit', 'withdraw', 'borrow'].includes(ty) || (ty === 'debt_open' && d.debtKind === 'payable')) {
+    rows.push(select('accountId', 'الحساب', accOpts, 'أضيفي حساباً أولاً من «حسابات الآخرين».'));
+    if (!accOpts.length) blocked = 'لا توجد حسابات بعد.';
+  }
+  if (ty === 'repay' || ty === 'collect') {
+    const list = openDebtsFor(ty === 'repay' ? 'payable' : 'receivable', d.mode === 'edit' ? d.debtId : null);
+    rows.push(select('debtId', 'الدَّين', list.map((x) => [x.id, debtOptionLabel(x)]), ty === 'repay' ? 'لا توجد ديون عليكِ الآن.' : 'لا توجد ديون لكِ الآن.'));
+    if (!list.length) blocked = 'لا يوجد دَين مفتوح.';
+  }
+  if (ty === 'lend' || (ty === 'debt_open' && d.debtKind === 'receivable')) {
+    const names = [...new Set(S.transactions.filter((t) => t.person).map((t) => t.person))];
+    rows.push(`<div class="field"><label for="f-person">اسم الشخص</label><input id="f-person" data-bind="person" value="${esc(d.person)}" list="people" maxlength="40" autocomplete="off" placeholder="مثلاً أحمد"><datalist id="people">${names.map((x) => `<option value="${esc(x)}"></option>`).join('')}</datalist></div>`);
+    rows.push(select('owner', 'صاحب المال', ownerOpts));
+  }
+  if (ty === 'transfer' || ty === 'opening') rows.push(select('owner', 'المال لمن', ownerOpts));
+
+  const usdDisabled = ty === 'transfer';
+  const amountBox = `<section class="amount-box">
+    <label for="f-amount" class="hint">المبلغ</label>
+    <input id="f-amount" data-bind="amountStr" inputmode="decimal" placeholder="0" value="${esc(d.amountStr)}" autocomplete="off">
+    ${seg('currency', [['USD', '$ دولار', usdDisabled], ['ILS', '₪ شيكل']])}
+  </section>`;
+
+  const after = [];
+  if (ty === 'repay' || ty === 'collect') {
+    const debt = S.c.debtMap.get(d.debtId);
+    if (debt && debt.currency !== d.currency) {
+      after.push(`<div class="field"><label for="f-rate">سعر الصرف (1 $ =)</label><input id="f-rate" data-bind="rateStr" inputmode="decimal" value="${esc(d.rateStr)}" placeholder="3.70"></div>`);
+    }
+  }
+  if (ty === 'expense' || ty === 'income') {
+    after.push(select('categoryId', 'التصنيف', S.categories.filter((c) => c.kind === ty).map((c) => [c.id, c.name])));
+  }
+  if (ty === 'transfer') {
+    after.push(`<div class="field"><span class="flabel">من</span>${seg('place', [['bank', 'البنك'], ['jawwal', 'جوال باي']])}</div>`);
+    after.push(`<div class="field"><span class="flabel">إلى</span><span style="font-weight:500">${PLACE_NAME[d.placeTo]}</span></div>`);
+  } else if (ty !== 'debt_open') {
+    after.push(`<div class="field"><span class="flabel">المكان</span>${seg('place', [['bank', 'البنك'], ['jawwal', 'جوال باي']])}</div>`);
+  }
+  after.push(`<div class="field"><label for="f-date">التاريخ</label><input id="f-date" type="date" data-bind="date" value="${esc(d.date)}" max="2100-12-31"></div>`);
+  after.push(`<div class="field"><label for="f-note">ملاحظة</label><input id="f-note" data-bind="note" value="${esc(d.note)}" placeholder="اختياري" maxlength="120"></div>`);
+
+  const typeGrid = d.locked ? '' : `<section class="section"><h2 class="h-small">نوع العملية</h2><div class="type-grid">${L.MAIN_TYPES.map((k) => `<button type="button" data-act="setType" data-v="${k}" aria-pressed="${ty === k}">${L.TYPE_LABELS[k]}</button>`).join('')}</div></section>`;
+  const title = d.mode === 'edit' ? 'تعديل ' + L.TYPE_LABELS[ty] : d.locked ? L.TYPE_LABELS[ty] : 'عملية جديدة';
+  const explain = {
+    borrow: 'تأخذين من مال هذا الحساب المحفوظ عندك. يبقى حقه كاملاً، ويُسجَّل المبلغ دَيناً عليكِ.',
+    repay: 'تعيدين جزءاً من دَينك أو كله. ينتقل المبلغ من مالك إلى مال الحساب.',
+    lend: 'المبلغ يخرج من مال صاحبه، ويُسجَّل دَيناً له حتى يُسدَّد.',
+    collect: 'يعود المبلغ إلى صاحب المال تلقائياً.',
+    transfer: 'النقل يغيّر مكان المال فقط، ولا يغيّر أي رصيد.',
+    debt_open: 'لدَين موجود من قبل. لا يغيّر أرصدة الأماكن.',
+    opening: 'الرصيد الموجود عند بدء استخدام التطبيق.',
+  }[ty];
+
+  return `<main class="screen no-tabs">
+    ${topbar(title, '<span class="spacer44"></span>', 'cancelForm')}
+    ${typeGrid}
+    ${explain ? `<p class="hint">${explain}</p>` : ''}
+    ${rows.length ? `<div class="card fields">${rows.join('')}</div>` : ''}
+    ${amountBox}
+    <p class="hint" id="conv-hint" style="text-align:center">${esc(convHint(d))}</p>
+    <div class="card fields">${after.join('')}</div>
+    <p class="error ${ui.formError ? '' : 'hidden'}" id="form-err">${esc(ui.formError)}</p>
+    <div class="form-actions">
+      <button type="button" class="btn btn-primary" data-act="saveOp" ${blocked ? 'disabled' : ''}>${d.mode === 'edit' ? 'حفظ التعديل' : 'حفظ العملية'}</button>
+      ${d.mode === 'edit' ? `<button type="button" class="btn btn-danger" data-act="trashFromForm">${ICON.trash}<span>نقل إلى المحذوفات</span></button>` : ''}
+    </div>
+  </main>`;
+};
+
+// ---------- كل العمليات
+const FILTERS = [
+  ['all', 'الكل', () => true],
+  ['flow', 'مصروف ودخل', (t) => t.type === 'expense' || t.type === 'income'],
+  ['debts', 'ديون', (t) => ['borrow', 'repay', 'lend', 'collect', 'debt_open'].includes(t.type)],
+  ['others', 'حسابات الآخرين', (t) => ['deposit', 'withdraw', 'borrow', 'repay'].includes(t.type) || (t.owner && t.owner !== L.ME)],
+  ['transfer', 'نقل', (t) => t.type === 'transfer'],
+  ['opening', 'أرصدة افتتاحية', (t) => t.type === 'opening'],
+];
+VIEWS.history = () => {
+  const f = FILTERS.find((x) => x[0] === ui.historyFilter) || FILTERS[0];
+  const all = sortedActive().filter(f[2]);
+  const list = all.slice(0, ui.historyLimit);
+  return `<main class="screen">
+    ${topbar('كل العمليات')}
+    <div class="chips" role="group" aria-label="تصفية العمليات">${FILTERS.map(([k, label]) => `<button type="button" class="chip" data-act="histFilter" data-v="${k}" aria-pressed="${ui.historyFilter === k}">${label}</button>`).join('')}</div>
+    <p class="hint">اضغطي على أي عملية لتعديلها أو نقلها إلى المحذوفات.</p>
+    ${groupedTxList(list)}
+    ${all.length > list.length ? `<button type="button" class="btn btn-secondary" data-act="moreHistory">عرض المزيد</button>` : ''}
+  </main>`;
+};
+
+// ---------- التقارير
+VIEWS.reports = () => {
+  const r = L.monthReport(S, ui.reportMonth, ui.reportCur);
+  const cur = ui.reportCur;
+  const max = r.byCategory.length ? r.byCategory[0].amount : 1;
+  const bars = r.byCategory.map((x) => {
+    const pct = r.expense ? Math.round((x.amount / r.expense) * 100) : 0;
+    return `<div style="display:flex;flex-direction:column;gap:6px">
+      <div style="display:flex;justify-content:space-between;gap:8px;font-size:14px"><span>${esc(x.name)}</span><span style="display:flex;gap:8px"><span class="muted">${pct}%</span><b style="font-weight:600">${nPlain(x.amount, cur)}</b></span></div>
+      <div class="bar"><i style="width:${Math.max(2, Math.round((x.amount / max) * 100))}%"></i></div></div>`;
+  }).join('');
+  const tile = (label, v, cls = '', sign) => `<div class="mini"><span class="lbl">${label}</span><span class="val">${nPlain(v, cur, sign, cls)}</span></div>`;
+  return `<main class="screen">
+    <h1 class="title">التقارير</h1>
+    <div style="display:flex;align-items:center;justify-content:space-between">
+      <button type="button" class="icon-btn" data-act="month" data-v="-1" aria-label="الشهر السابق">${ICON.back}</button>
+      <b style="font-size:16px;font-weight:600">${esc(F.monthLabel(ui.reportMonth))}</b>
+      <button type="button" class="icon-btn" data-act="month" data-v="1" aria-label="الشهر التالي"><span style="display:inline-flex;transform:scaleX(-1)">${ICON.back}</span></button>
+    </div>
+    <div class="seg" role="group" aria-label="العملة">
+      <button type="button" data-act="reportCur" data-v="USD" aria-pressed="${cur === 'USD'}">$ دولار</button>
+      <button type="button" data-act="reportCur" data-v="ILS" aria-pressed="${cur === 'ILS'}">₪ شيكل</button>
+    </div>
+    <div class="grid3">${tile('الدخل', r.income, 'pos')}${tile('المصروف', r.expense)}${tile('الفرق', r.diff, r.diff < 0 ? 'neg' : 'pos', 'always')}</div>
+    <section class="section"><h2 class="h2">المصاريف حسب التصنيف</h2>
+      <div class="card pad" style="display:flex;flex-direction:column;gap:12px">${bars || '<div class="empty" style="padding:8px">لا توجد مصاريف بهذه العملة في هذا الشهر.</div>'}</div>
+    </section>
+    <p class="hint">التقارير تشمل مصاريفك ودخلك الشخصي فقط، لكل عملة وحدها.</p>
+  </main>`;
+};
+
+// ---------- الإعدادات
+VIEWS.settings = () => {
+  const trashCount = S.transactions.filter((t) => t.deleted).length;
+  const last = S.settings.lastBackupAt ? F.dateLabel(S.settings.lastBackupAt.slice(0, 10), true) : 'لم تُحفظ نسخة بعد';
+  const faceOn = !!S.security.faceIdCred;
+  const catCount = S.categories.length;
+  return `<main class="screen">
+    ${topbar('الإعدادات')}
+    <section class="section"><h2 class="h-small">الحسابات</h2>
+      <div class="card rows">
+        <button type="button" class="row" data-act="go" data-to="categories"><span>التصنيفات</span><span class="muted" style="display:flex;align-items:center;gap:6px">${catCount} ${catCount >= 3 && catCount <= 10 ? 'تصنيفات' : 'تصنيفاً'}${ICON.chev}</span></button>
+        <button type="button" class="row" data-act="editRate"><span>سعر الصرف</span><span class="muted" style="display:flex;align-items:center;gap:6px"><span class="num">1 $ = ${esc(String(S.settings.rate))} ₪</span>${ICON.chev}</span></button>
+      </div></section>
+    <section class="section"><h2 class="h-small">الأمان</h2>
+      <div class="card rows">
+        <div class="row"><span id="face-l">القفل بـ Face ID</span><button type="button" class="switch" role="switch" aria-checked="${faceOn}" aria-labelledby="face-l" data-act="toggleFace"><i></i></button></div>
+        <button type="button" class="row" data-act="changePin"><span>تغيير الرمز السري</span>${ICON.chev}</button>
+      </div></section>
+    <section class="section"><h2 class="h-small">بياناتك</h2>
+      <div class="card rows">
+        <button type="button" class="row" data-act="exportBackup"><span style="display:flex;flex-direction:column;align-items:flex-start"><span>تصدير نسخة احتياطية</span><span class="hint">محمية برمزك السري · آخر نسخة: ${esc(last)}</span></span><span style="color:var(--accent);display:inline-flex;width:20px">${ICON.download}</span></button>
+        <button type="button" class="row" data-act="importBackup"><span>استيراد نسخة احتياطية</span><span style="color:var(--accent);display:inline-flex;width:20px">${ICON.upload}</span></button>
+        <button type="button" class="row" data-act="go" data-to="trash"><span>المحذوفات</span><span style="display:flex;align-items:center;gap:6px"><span class="badge">${trashCount}</span>${ICON.chev}</span></button>
+      </div></section>
+    <p class="hint" style="text-align:center">بياناتك محفوظة على هذا الهاتف فقط. لا تحذفي أيقونة التطبيق من الشاشة الرئيسية، فقد تُحذف بياناته معها.<br>حساباتي · الإصدار ${APP_VERSION}</p>
+    <input type="file" id="import-file" accept=".json,application/json" class="hidden">
+  </main>`;
+};
+
+VIEWS.categories = () => {
+  const k = ui.catKind;
+  const list = S.categories.filter((c) => c.kind === k);
+  return `<main class="screen">
+    ${topbar('التصنيفات', `<button type="button" class="icon-btn" data-act="addCategory" aria-label="تصنيف جديد">${ICON.plus}</button>`)}
+    <div class="seg" role="group"><button type="button" data-act="catKind" data-v="expense" aria-pressed="${k === 'expense'}">المصاريف</button><button type="button" data-act="catKind" data-v="income" aria-pressed="${k === 'income'}">الدخل</button></div>
+    <div class="card rows">${list.map((c) => `<button type="button" class="row" data-act="catMenu" data-id="${esc(c.id)}"><span>${esc(c.name)}</span>${c.fixed ? '<span class="hint">ثابت</span>' : ICON.chev}</button>`).join('')}</div>
+    <p class="hint">عند حذف تصنيف، تنتقل عملياته القديمة إلى «أخرى» ولا يُحذف شيء منها.</p>
+  </main>`;
+};
+
+VIEWS.trash = () => {
+  const list = S.transactions.filter((t) => t.deleted).sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
+  return `<main class="screen">
+    ${topbar('المحذوفات')}
+    <p class="hint">العمليات هنا لا تدخل في أي رصيد. اضغطي على عملية لاسترجاعها، فتعود الأرصدة كما كانت.</p>
+    ${list.length ? `<div class="card" style="padding:2px 14px">${list.map((t) => txRow(t, 'trashMenu')).join('')}</div>` : '<div class="card"><div class="empty">لا توجد عمليات محذوفة.</div></div>'}
+  </main>`;
+};
+
+VIEWS.pinChange = () => {
+  const p = ui.pin;
+  const titles = { verifyOld: 'اكتبي رمزك الحالي', create: 'اختاري الرمز الجديد', confirm: 'أعيدي كتابة الرمز الجديد' };
+  const len = p.mode === 'verifyOld' ? S.security.pinLength : p.mode === 'confirm' ? p.first.length : 6;
+  const left = p.mode === 'create' && p.value.length >= 4 ? `<button type="button" class="ghost" data-act="pin" data-k="ok" style="font-weight:600">تم</button>`
+    : p.mode === 'verifyOld' && S.security.faceIdCred ? `<button type="button" class="ghost" data-act="faceForPin" aria-label="التحقق بـ Face ID"><span style="width:28px;height:28px;display:inline-flex">${ICON.face}</span></button>` : '';
+  return `<main class="lock" style="padding-top:calc(var(--safe-top) + 14px)">
+    <div style="width:100%">${topbar('تغيير الرمز السري')}</div>
+    <h2 class="h2" style="margin-top:20px">${titles[p.mode]}</h2>
+    ${p.mode === 'create' ? '<p class="hint" style="text-align:center">من 4 إلى 6 أرقام. النسخ الاحتياطية القديمة تبقى بالرمز القديم.</p>' : ''}
+    ${pinDots(len, p.value.length)}
+    <p class="error ${p.error ? '' : 'hidden'}">${esc(p.error)}</p>
+    ${pinpad(left)}
+  </main>`;
+};
+
+// ---------------------------------------------------------------- الرمز السري
+async function pinKey(k) {
+  const p = ui.pin;
+  if (!p) return;
+  if (k === 'del') { p.value = p.value.slice(0, -1); p.error = ''; return render(); }
+  if (k === 'ok') {
+    if (p.mode === 'create' && p.value.length >= 4) { p.first = p.value; p.value = ''; p.mode = 'confirm'; p.error = ''; render(); }
+    return;
+  }
+  if (!/^\d$/.test(String(k))) return;
+  if (p.busy) return;
+  if (p.mode === 'unlock' || p.mode === 'verifyOld') {
+    if (S.security.lockUntil && Date.now() < S.security.lockUntil) { p.error = waitMsg(); return render(); }
+    if (p.value.length >= S.security.pinLength) return;
+    p.value += k; p.error = '';
+    render();
+    if (p.value.length === S.security.pinLength) {
+      p.busy = true;
+      const ok = await SEC.verifyPin(p.value, S.security);
+      p.busy = false;
+      if (ok) {
+        await saveSecurity({ failCount: 0, lockUntil: 0 });
+        if (p.mode === 'unlock') return unlocked();
+        p.mode = 'create'; p.value = ''; p.error = ''; return render();
+      }
+      const fails = (S.security.failCount || 0) + 1;
+      const lockUntil = fails >= 10 ? Date.now() + 5 * 60000 : fails >= 5 ? Date.now() + 30000 : 0;
+      await saveSecurity({ failCount: fails, lockUntil });
+      p.value = ''; p.error = lockUntil ? waitMsg() : 'الرمز غير صحيح.';
+      render();
+      document.querySelector('.pin-dots')?.classList.add('shake');
+    }
+    return;
+  }
+  if (p.mode === 'create') {
+    if (p.value.length >= 6) return;
+    p.value += k; p.error = ''; return render();
+  }
+  if (p.mode === 'confirm') {
+    if (p.value.length >= p.first.length) return;
+    p.value += k;
+    if (p.value.length < p.first.length) return render();
+    if (p.value !== p.first) {
+      p.mode = 'create'; p.value = ''; p.first = ''; p.error = 'الرمزان غير متطابقين. حاولي من جديد.';
+      return render();
+    }
+    p.busy = true;
+    const rec = await SEC.makePinRecord(p.value);
+    p.busy = false;
+    if (p.context === 'setup') { ui.setup.pinRecord = rec; ui.pin = null; ui.setup.step = (await SEC.faceIdAvailable()) ? 'faceid' : 'rate'; return render(); }
+    await saveSecurity({ ...rec, failCount: 0, lockUntil: 0 });
+    ui.pin = null;
+    toast('تم تغيير الرمز السري');
+    back();
+  }
+}
+
+function showLock() {
+  ui.unlocked = false;
+  ui.afterUnlock = route.name !== 'lock' && route.name !== 'boot' ? { route, stack } : null;
+  closeSheet();
+  ui.pin = { mode: 'unlock', value: '', error: '' };
+  route = { name: 'lock', params: {} };
+  stack = [];
+  render(true);
+}
+
+function unlocked() {
+  ui.unlocked = true;
+  ui.pin = null;
+  if (ui.afterUnlock) { route = ui.afterUnlock.route; stack = ui.afterUnlock.stack; ui.afterUnlock = null; render(true); }
+  else tab('home');
+}
+
+// ---------------------------------------------------------------- الأحداث
+const ACT = {};
+ACT.tab = (el) => tab(el.dataset.to);
+ACT.back = () => back();
+ACT.go = (el) => { ui.formError = ''; if (el.dataset.to === 'accountNew') ui.draft = {}; go(el.dataset.to, { id: el.dataset.id }); };
+ACT.newOp = () => { ui.formError = ''; ui.draft = newDraft(); go('opForm'); };
+ACT.cancelForm = () => { ui.draft = null; ui.formError = ''; back(); };
+ACT.toggleTotal = async () => { await saveSettings({ totalCurrency: (S.settings.totalCurrency || 'USD') === 'USD' ? 'ILS' : 'USD' }); render(); };
+ACT.debtsTab = (el) => { ui.debtsTab = el.dataset.tab; if (route.name !== 'debts') tab('debts'); else render(); };
+ACT.openAccount = (el) => go('account', { id: el.dataset.id });
+ACT.openDebt = (el) => go('debt', { id: el.dataset.id });
+ACT.histFilter = (el) => { ui.historyFilter = el.dataset.v; ui.historyLimit = 150; render(); };
+ACT.moreHistory = () => { ui.historyLimit += 150; render(); };
+ACT.month = (el) => { ui.reportMonth = F.shiftMonth(ui.reportMonth, Number(el.dataset.v)); render(); };
+ACT.reportCur = (el) => { ui.reportCur = el.dataset.v; render(); };
+ACT.catKind = (el) => { ui.catKind = el.dataset.v; render(); };
+ACT.pin = (el) => pinKey(el.dataset.k);
+ACT.browserAnyway = () => { ui.browserOk = true; startSetup(); };
+
+ACT.placeInfo = (el) => {
+  const place = el.dataset.place, cur = el.dataset.cur;
+  let mine = 0, others = 0;
+  for (const [k, v] of S.c.holdings) {
+    const [owner, p, c] = k.split('|');
+    if (p !== place || c !== cur) continue;
+    if (owner === L.ME) mine += v; else others += v;
+  }
+  openSheet({
+    title: PLACE_NAME[place] + ' · ' + CUR_NAME[cur],
+    html: `<div class="card rows" style="margin-top:4px"><div class="row"><span>لي</span>${n(mine, cur)}</div><div class="row"><span>للآخرين</span>${n(others, cur)}</div><div class="row"><b style="font-weight:600">المجموع</b>${n(mine + others, cur)}</div></div>`,
+    cancelLabel: 'إغلاق',
+  });
+};
+
+// عمليات الحساب
+const accPreset = (type, id) => { ui.formError = ''; ui.draft = newDraft({ type, accountId: id, lockType: true }); go('opForm'); };
+ACT.accDeposit = (el) => accPreset('deposit', el.dataset.id);
+ACT.accWithdraw = (el) => accPreset('withdraw', el.dataset.id);
+ACT.accBorrow = (el) => accPreset('borrow', el.dataset.id);
+ACT.accRepay = (el) => {
+  const id = el.dataset.id;
+  const has = S.c.debts.some((d) => d.kind === 'payable' && !d.closed && d.accountId === id);
+  if (!has) return toast('لا يوجد دَين عليكِ لهذا الحساب.');
+  accPreset('repay', id);
+};
+ACT.payDebt = (el) => {
+  const d = S.c.debtMap.get(el.dataset.id);
+  if (!d) return;
+  ui.formError = '';
+  ui.draft = newDraft({ type: d.kind === 'payable' ? 'repay' : 'collect', debtId: d.id, accountId: d.accountId, lockType: true });
+  go('opForm');
+};
+ACT.newDebtOpen = () => { ui.formError = ''; ui.draft = newDraft({ type: 'debt_open', lockType: true, debtKind: ui.debtsTab === 'payable' ? 'payable' : 'receivable' }); go('opForm'); };
+
+// النموذج
+ACT.setType = (el) => { const d = ui.draft; d.type = el.dataset.v; normalizeDraft(d, true); ui.formError = ''; render(); };
+ACT.set = (el) => {
+  const d = ui.draft;
+  d[el.dataset.k] = el.dataset.v;
+  // جوال باي بالشيكل فقط: اختيار الدولار ينقل المكان إلى البنك
+  if (el.dataset.k === 'currency' && el.dataset.v === 'USD' && d.place === 'jawwal' && d.type !== 'debt_open') d.place = 'bank';
+  normalizeDraft(d, false);
+  ui.formError = '';
+  render();
+};
+ACT.saveOp = async (el) => {
+  const d = ui.draft;
+  const { tx, error } = buildTx(d);
+  if (error) { ui.formError = error; return render(); }
+  el.disabled = true;
+  const err = await persistTx(tx);
+  if (err) { ui.formError = err; el.disabled = false; return render(); }
+  ui.draft = null; ui.formError = '';
+  if (d.mode === 'add' && tx.place) { ui.lastCurrency = tx.currency; ui.lastPlace = tx.place; }
+  toast(d.mode === 'edit' ? 'تم حفظ التعديل' : 'تم حفظ العملية');
+  back();
+};
+ACT.trashFromForm = async () => {
+  const id = ui.draft.id;
+  const ok = await trashTx(id);
+  if (ok) { ui.draft = null; back(); }
+};
+
+ACT.txMenu = (el) => {
+  const t = S.transactions.find((x) => x.id === el.dataset.id);
+  if (!t) return;
+  const x = describe(t);
+  const actions = [];
+  if (L.DEBT_CREATING.includes(t.type) && route.name !== 'debt') actions.push({ label: 'عرض الدَّين', kind: 'secondary', fn: () => go('debt', { id: t.id }) });
+  actions.push({ label: 'تعديل', kind: 'primary', fn: () => { ui.formError = ''; ui.draft = draftFromTx(t); go('opForm'); } });
+  actions.push({ label: 'نقل إلى المحذوفات', kind: 'danger', fn: async () => { closeSheet(); const ok = await trashTx(t.id); if (ok) { if (route.name === 'debt' && route.params.id === t.id) back(); else render(); } } });
+  openSheet({
+    title: x.title,
+    html: `<p class="hint">${esc(L.TYPE_LABELS[t.type])} · ${esc(F.dateLabel(t.date, true))}${t.note ? ' · ' + esc(t.note) : ''}</p><p style="font-size:22px;font-weight:600;color:var(--ink)"><span class="num">${money(t.amount, t.currency)}</span></p>`,
+    actions,
+  });
+};
+ACT.trashMenu = (el) => {
+  const t = S.transactions.find((x) => x.id === el.dataset.id);
+  if (!t) return;
+  openSheet({
+    title: describe(t).title,
+    html: `<p style="font-size:22px;font-weight:600;color:var(--ink)"><span class="num">${money(t.amount, t.currency)}</span></p>`,
+    actions: [{ label: 'استرجاع', kind: 'primary', fn: async () => { closeSheet(); await restoreTx(t.id); } }],
+  });
+};
+
+// الحسابات
+ACT.saveAccount = async () => {
+  const d = ui.draft;
+  const name = (d.name || '').trim();
+  if (!name) { ui.formError = 'اكتبي اسم الحساب.'; return render(); }
+  if (S.accounts.some((a) => a.name.trim() === name)) { ui.formError = 'يوجد حساب بهذا الاسم.'; return render(); }
+  const acc = { id: uid('a'), name: name.slice(0, 40), createdAt: Date.now() };
+  const txs = [];
+  for (const [key, place, cur] of [['bankUSD', 'bank', 'USD'], ['bankILS', 'bank', 'ILS'], ['jawwalILS', 'jawwal', 'ILS']]) {
+    const v = (d[key] || '').trim();
+    if (!v) continue;
+    const amt = F.parseAmount(v);
+    if (!Number.isFinite(amt)) { ui.formError = 'اكتبي المبالغ بالأرقام فقط.'; return render(); }
+    if (amt > 0) txs.push({ id: uid('t'), type: 'opening', owner: acc.id, place, currency: cur, amount: amt, date: F.today(), note: '', createdAt: Date.now(), updatedAt: Date.now(), deleted: false });
+  }
+  await DB.commit({ put: { accounts: [acc], transactions: txs } });
+  S.accounts.push(acc);
+  S.transactions.push(...txs);
+  recompute();
+  ui.draft = null; ui.formError = '';
+  toast('أُضيف الحساب');
+  route = { name: 'account', params: { id: acc.id } };
+  render(true);
+};
+ACT.renameAccount = async (el) => {
+  const id = el.dataset.id;
+  const name = document.getElementById('accName').value.trim();
+  if (!name) { ui.formError = 'اكتبي اسم الحساب.'; return render(); }
+  if (S.accounts.some((a) => a.id !== id && a.name.trim() === name)) { ui.formError = 'يوجد حساب بهذا الاسم.'; return render(); }
+  const acc = { ...S.accounts.find((a) => a.id === id), name: name.slice(0, 40) };
+  await DB.commit({ put: { accounts: [acc] } });
+  S.accounts = S.accounts.map((a) => (a.id === id ? acc : a));
+  ui.formError = '';
+  toast('تم حفظ الاسم');
+  back();
+};
+ACT.deleteAccount = (el) => {
+  const id = el.dataset.id;
+  const err = L.canDeleteAccount(id, S);
+  if (err) return openSheet({ title: 'لا يمكن حذف الحساب', text: err, cancelLabel: 'حسناً' });
+  openSheet({
+    title: 'حذف الحساب؟', text: 'هذا الحساب ليس له أي عملية، وسيُحذف نهائياً.',
+    actions: [{ label: 'حذف', kind: 'danger', fn: async () => {
+      await DB.commit({ del: { accounts: [id] } });
+      S.accounts = S.accounts.filter((a) => a.id !== id);
+      recompute();
+      toast('حُذف الحساب');
+      tab('others');
+    } }],
+  });
+};
+
+// التصنيفات
+ACT.addCategory = () => openSheet({
+  title: ui.catKind === 'expense' ? 'تصنيف مصاريف جديد' : 'تصنيف دخل جديد',
+  input: { label: 'اسم التصنيف', placeholder: 'مثلاً تعليم' },
+  actions: [{ label: 'إضافة', kind: 'primary', fn: async (v, setError) => {
+    const name = (v || '').trim();
+    if (!name) { setError('اكتبي اسم التصنيف.'); return false; }
+    if (S.categories.some((c) => c.kind === ui.catKind && c.name === name)) { setError('هذا التصنيف موجود.'); return false; }
+    const others = S.categories.filter((c) => c.kind === ui.catKind);
+    const fixed = others.find((c) => c.fixed);
+    const cat = { id: uid('c'), name: name.slice(0, 30), kind: ui.catKind, order: (fixed ? fixed.order : 0) - 0.5 };
+    await DB.commit({ put: { categories: [cat] } });
+    S.categories.push(cat);
+    S.categories.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    render();
+  } }],
+});
+ACT.catMenu = (el) => {
+  const cat = S.categories.find((c) => c.id === el.dataset.id);
+  if (!cat || cat.fixed) return;
+  openSheet({
+    title: cat.name,
+    input: { label: 'تعديل الاسم', value: cat.name },
+    actions: [
+      { label: 'حفظ الاسم', kind: 'primary', fn: async (v, setError) => {
+        const name = (v || '').trim();
+        if (!name) { setError('اكتبي اسم التصنيف.'); return false; }
+        if (S.categories.some((c) => c.id !== cat.id && c.kind === cat.kind && c.name === name)) { setError('هذا الاسم موجود.'); return false; }
+        const nc = { ...cat, name: name.slice(0, 30) };
+        await DB.commit({ put: { categories: [nc] } });
+        S.categories = S.categories.map((c) => (c.id === cat.id ? nc : c));
+        recompute(); render();
+      } },
+      { label: 'حذف التصنيف', kind: 'danger', fn: async () => {
+        const r = L.deleteCategory(S, cat.id);
+        if (r.error) return toast(r.error);
+        await DB.commit({ put: { transactions: r.moved }, del: { categories: [cat.id] } });
+        S.categories = r.categories; S.transactions = r.transactions;
+        recompute(); render();
+        toast(r.moved.length ? `حُذف التصنيف، وانتقلت عملياته (${r.moved.length}) إلى «أخرى»` : 'حُذف التصنيف');
+      } },
+    ],
+  });
+};
+
+// الإعدادات
+ACT.editRate = () => openSheet({
+  title: 'سعر صرف الدولار',
+  text: 'يُستخدم لحساب المجموع التقريبي فقط، وكقيمة مقترحة في دفعات الديون بعملة أخرى. لا يغيّر أي رصيد.',
+  input: { label: 'كم شيكلاً يساوي 1 دولار؟', value: String(S.settings.rate), inputmode: 'decimal' },
+  actions: [{ label: 'حفظ', kind: 'primary', fn: async (v, setError) => {
+    const r = F.parseRate(v);
+    if (!Number.isFinite(r)) { setError('اكتبي السعر بالأرقام، مثلاً 3.70'); return false; }
+    await saveSettings({ rate: r }); render();
+  } }],
+});
+ACT.changePin = () => { ui.pin = { mode: 'verifyOld', value: '', error: '', context: 'change' }; go('pinChange'); };
+ACT.faceForPin = async () => {
+  try {
+    if (await SEC.checkFaceId(S.security.faceIdCred)) { ui.pin.mode = 'create'; ui.pin.value = ''; ui.pin.error = ''; render(); }
+  } catch (e) { ui.pin.error = 'لم يتم التحقق. اكتبي الرمز الحالي.'; render(); }
+};
+ACT.toggleFace = async () => {
+  if (S.security.faceIdCred) {
+    return openSheet({
+      title: 'إيقاف Face ID؟', text: 'سيُطلب الرمز السري فقط لفتح التطبيق.',
+      actions: [{ label: 'إيقاف', kind: 'danger', fn: async () => { await saveSecurity({ faceIdCred: null }); render(); } }],
+    });
+  }
+  if (!(await SEC.faceIdAvailable())) return toast('Face ID غير متاح على هذا الجهاز أو في هذا المتصفح.');
+  try {
+    const cred = await SEC.registerFaceId();
+    await saveSecurity({ faceIdCred: cred });
+    toast('تم تفعيل Face ID');
+    render();
+  } catch (e) { toast('لم يتم تفعيل Face ID.'); }
+};
+ACT.faceUnlock = async () => {
+  try {
+    if (await SEC.checkFaceId(S.security.faceIdCred)) { await saveSecurity({ failCount: 0, lockUntil: 0 }); return unlocked(); }
+    ui.pin.error = 'لم يتم التحقق. استخدمي الرمز السري.'; render();
+  } catch (e) { ui.pin.error = 'لم يتم التحقق. استخدمي الرمز السري.'; render(); }
+};
+
+ACT.exportBackup = () => openSheet({
+  title: 'تصدير نسخة احتياطية',
+  text: 'ستُشفَّر النسخة برمزك السري الحالي. لفتحها لاحقاً ستحتاجين هذا الرمز نفسه.',
+  input: { label: 'رمزك السري', type: 'password', inputmode: 'numeric', autocomplete: 'off' },
+  actions: [{ label: 'تجهيز الملف', kind: 'primary', fn: async (v, setError) => {
+    if (!(await SEC.verifyPin(v || '', S.security))) { setError('الرمز غير صحيح.'); return false; }
+    const data = {
+      app: 'hesabati', version: 1, exportedAt: new Date().toISOString(),
+      settings: S.settings, accounts: S.accounts, categories: S.categories, transactions: S.transactions,
+    };
+    const enc = await SEC.encryptBackup(data, v);
+    const name = 'hesabati-backup-' + F.today() + '.json';
+    const file = new File([JSON.stringify(enc)], name, { type: 'application/json' });
+    closeSheet();
+    openSheet({
+      title: 'الملف جاهز',
+      text: 'احفظيه في «الملفات» أو في iCloud Drive. يحتوي على كل بياناتك مشفّرة.',
+      actions: [{ label: 'حفظ الملف', kind: 'primary', fn: async () => {
+        let done = false;
+        try {
+          if (navigator.canShare && navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file], title: 'نسخة حساباتي' });
+            done = true;
+          }
+        } catch (e) { if (e && e.name === 'AbortError') return false; }
+        if (!done) {
+          const url = URL.createObjectURL(file);
+          const a = document.createElement('a');
+          a.href = url; a.download = name;
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+        }
+        await saveSettings({ lastBackupAt: new Date().toISOString() });
+        toast('تم حفظ النسخة الاحتياطية');
+        render();
+      } }],
+    });
+    return false;
+  } }],
+});
+
+ACT.importBackup = () => openSheet({
+  title: 'استيراد نسخة احتياطية',
+  text: 'سيستبدل الاستيراد كل البيانات الموجودة الآن في التطبيق ببيانات النسخة. إن كانت لديك بيانات جديدة، صدّري نسخة منها أولاً.',
+  actions: [{ label: 'اختيار الملف', kind: 'primary', fn: () => { document.getElementById('import-file')?.click(); } }],
+});
+
+async function onImportFile(file) {
+  let parsed;
+  try { parsed = JSON.parse(await file.text()); } catch (e) { parsed = null; }
+  if (!parsed || parsed.format !== 'hesabati-backup') {
+    return openSheet({ title: 'ملف غير صالح', text: 'هذا الملف ليس نسخة احتياطية من «حساباتي».', cancelLabel: 'حسناً' });
+  }
+  openSheet({
+    title: 'رمز النسخة',
+    text: 'اكتبي الرمز السري الذي كان مستخدماً عند تصدير هذه النسخة.',
+    input: { label: 'الرمز السري', type: 'password', inputmode: 'numeric', autocomplete: 'off' },
+    actions: [{ label: 'فتح النسخة', kind: 'primary', fn: async (v, setError) => {
+      let data;
+      try { data = await SEC.decryptBackup(parsed, v || ''); } catch (e) { setError('الرمز غير صحيح لهذه النسخة.'); return false; }
+      const valid = data && data.app === 'hesabati' && Array.isArray(data.transactions) && Array.isArray(data.accounts) && Array.isArray(data.categories) && data.settings
+        && data.transactions.every((t) => t && typeof t.id === 'string' && Number.isInteger(t.amount) && L.TYPE_LABELS[t.type]);
+      if (!valid) { setError('محتوى النسخة غير مكتمل، ولم يتغيّر شيء.'); return false; }
+      closeSheet();
+      const count = data.transactions.filter((t) => !t.deleted).length;
+      openSheet({
+        title: 'استبدال البيانات؟',
+        text: `تاريخ النسخة: ${F.dateLabel(data.exportedAt.slice(0, 10), true)}. عدد العمليات: ${count}، وعدد الحسابات: ${data.accounts.length}. ستحلّ محل كل البيانات الحالية.`,
+        actions: [{ label: 'استبدال البيانات', kind: 'danger', fn: async () => {
+          await DB.replaceAll(data, S.security);
+          await loadState();
+          toast('تم استيراد النسخة');
+          tab('home');
+        } }],
+      });
+      return false;
+    } }],
+  });
+}
+
+// ---------------------------------------------------------------- أول تشغيل
+function startSetup() {
+  ui.setup = { step: 'welcome' };
+  route = { name: 'setup', params: {} };
+  render(true);
+}
+ACT.setupNext = () => {
+  const st = ui.setup;
+  st.error = '';
+  if (st.step === 'welcome') { st.step = 'pin'; ui.pin = { mode: 'create', value: '', first: '', error: '', context: 'setup' }; }
+  else if (st.step === 'faceid') st.step = 'rate';
+  else if (st.step === 'rate') {
+    const r = F.parseRate(st.rate);
+    if (!Number.isFinite(r)) { st.error = 'اكتبي السعر بالأرقام، مثلاً 3.70'; return render(); }
+    st.rateNum = r; st.step = 'balances';
+  }
+  render(true);
+};
+ACT.setupFace = async () => {
+  const st = ui.setup;
+  try { st.faceIdCred = await SEC.registerFaceId(); st.step = 'rate'; st.error = ''; }
+  catch (e) { st.error = 'لم يتم تفعيل Face ID. يمكنك تفعيله لاحقاً من الإعدادات.'; }
+  render(true);
+};
+ACT.setupFinish = async (el) => {
+  const st = ui.setup;
+  const txs = [];
+  for (const [key, place, cur] of [['bankUSD', 'bank', 'USD'], ['bankILS', 'bank', 'ILS'], ['jawwalILS', 'jawwal', 'ILS']]) {
+    const v = (st[key] || '').trim();
+    if (!v) continue;
+    const amt = F.parseAmount(v);
+    if (!Number.isFinite(amt)) { st.error = 'اكتبي المبالغ بالأرقام فقط.'; return render(); }
+    if (amt > 0) txs.push({ id: uid('t'), type: 'opening', owner: L.ME, place, currency: cur, amount: amt, date: F.today(), note: '', createdAt: Date.now(), updatedAt: Date.now(), deleted: false });
+  }
+  el.disabled = true;
+  const settings = { rate: st.rateNum, totalCurrency: 'USD', setupDone: true, createdAt: new Date().toISOString(), lastBackupAt: null };
+  const security = { ...st.pinRecord, faceIdCred: st.faceIdCred || null, failCount: 0, lockUntil: 0 };
+  const categories = L.DEFAULT_CATEGORIES.map((c, i) => ({ ...c, order: i }));
+  await DB.commit({ put: { categories, transactions: txs }, meta: { settings, security } });
+  await loadState();
+  ui.setup = null;
+  ui.unlocked = true;
+  tab('home');
+  openSheet({
+    title: 'كل شيء جاهز',
+    html: `<div style="display:flex;flex-direction:column;gap:8px;font-size:14px;line-height:1.8;color:var(--muted)">
+      <div>1. أضيفي حسابات الآخرين وأرصدتها من تبويب <b>«حسابات الآخرين»</b>.</div>
+      <div>2. أضيفي الديون الموجودة من قبل من تبويب <b>«الديون»</b> ثم <b>«دَين قائم»</b>.</div>
+      <div>3. سجّلي أي عملية جديدة من زر <b>+</b> في الأسفل.</div></div>`,
+    cancelLabel: 'فهمت',
+  });
+  DB.requestPersistence();
+};
+
+// ---------------------------------------------------------------- ربط الأحداث
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (!el || el.disabled) return;
+  const fn = ACT[el.dataset.act];
+  if (fn) { e.preventDefault(); fn(el, e); }
+});
+
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (el.dataset.bindSetup && ui.setup) { ui.setup[el.dataset.bindSetup] = el.value; return; }
+  if (!el.dataset.bind || !ui.draft) return;
+  ui.draft[el.dataset.bind] = el.value;
+  if (el.dataset.bind === 'amountStr' || el.dataset.bind === 'rateStr') {
+    const h = document.getElementById('conv-hint');
+    if (h) h.textContent = convHint(ui.draft);
+  }
+});
+
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.id === 'import-file') {
+    const f = el.files && el.files[0];
+    el.value = '';
+    if (f) onImportFile(f);
+    return;
+  }
+  if (!el.dataset.bind || !ui.draft) return;
+  ui.draft[el.dataset.bind] = el.value;
+  if (el.dataset.rerender) { normalizeDraft(ui.draft, el.dataset.bind === 'debtId' && ui.draft.mode === 'add'); render(); }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (!ui.pin || document.getElementById('sheet')) return;
+  if (!['lock', 'setup', 'pinChange'].includes(route.name)) return;
+  if (/^\d$/.test(e.key)) { e.preventDefault(); pinKey(e.key); }
+  else if (e.key === 'Backspace') { e.preventDefault(); pinKey('del'); }
+  else if (e.key === 'Enter') { e.preventDefault(); pinKey('ok'); }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { ui.hiddenAt = Date.now(); return; }
+  if (S.settings && S.settings.setupDone && ui.unlocked && ui.hiddenAt && Date.now() - ui.hiddenAt > 60000) showLock();
+});
+
+// ---------------------------------------------------------------- البدء
+async function loadState() {
+  const data = await DB.loadAll();
+  Object.assign(S, data);
+  recompute();
+}
+
+async function boot() {
+  render();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  try {
+    await loadState();
+  } catch (e) {
+    $app.innerHTML = `<main class="lock"><div class="error">تعذّر فتح بيانات التطبيق على هذا الجهاز. إن كنتِ في وضع التصفح الخاص، افتحي التطبيق بشكل عادي.</div></main>`;
+    return;
+  }
+  if (!S.settings || !S.settings.setupDone || !S.security) {
+    if (isIOS() && !isStandalone() && !ui.browserOk) { route = { name: 'install', params: {} }; render(); return; }
+    return startSetup();
+  }
+  DB.requestPersistence();
+  showLock();
+}
+
+boot();

@@ -1,26 +1,26 @@
 // حساباتي — يجعل التطبيق يعمل دون إنترنت.
 // عند كل تحديث للتطبيق يتغيّر رقم الإصدار هنا.
-const VERSION = 'hesabati-v1.0.0';
+const VERSION = 'hesabati-v1.0.1';
 const FILES = [
   './',
   'index.html',
   'manifest.webmanifest',
-  'css/app.css',
-  'js/app.js',
-  'js/ledger.js',
-  'js/format.js',
-  'js/store.js',
-  'js/security.js',
-  'fonts/plex-arabic-400.woff2',
-  'fonts/plex-arabic-500.woff2',
-  'fonts/plex-arabic-600.woff2',
-  'fonts/plex-latin-400.woff2',
-  'fonts/plex-latin-500.woff2',
-  'fonts/plex-latin-600.woff2',
-  'icons/icon-180.png',
-  'icons/icon-192.png',
-  'icons/icon-512.png',
-  'icons/icon-maskable-512.png',
+  'app.css',
+  'app.js',
+  'ledger.js',
+  'format.js',
+  'store.js',
+  'security.js',
+  'plex-arabic-400.woff2',
+  'plex-arabic-500.woff2',
+  'plex-arabic-600.woff2',
+  'plex-latin-400.woff2',
+  'plex-latin-500.woff2',
+  'plex-latin-600.woff2',
+  'icon-180.png',
+  'icon-192.png',
+  'icon-512.png',
+  'icon-maskable-512.png',
 ];
 
 self.addEventListener('install', (event) => {
