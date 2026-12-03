@@ -1,6 +1,6 @@
 // حساباتي — يجعل التطبيق يعمل دون إنترنت.
 // عند كل تحديث للتطبيق يتغيّر رقم الإصدار هنا.
-const VERSION = 'hesabati-v1.3.0';
+const VERSION = 'hesabati-v1.3.1';
 const FILES = [
   './',
   'index.html',

@@ -311,6 +311,21 @@ export function canRestore(txId, state) {
   return null;
 }
 
+// الحذف النهائي من المحذوفات: يُرجع كل العمليات التي ستُحذف.
+// حذف دَين نهائياً يحذف معه دفعاته المحذوفة أيضاً، حتى لا تبقى دفعات بلا دَين.
+export function purgeSet(ids, state) {
+  const out = new Set();
+  for (const id of ids) {
+    const tx = state.transactions.find((t) => t.id === id);
+    if (!tx || !tx.deleted) continue;
+    out.add(id);
+    if (DEBT_CREATING.includes(tx.type)) {
+      for (const p of state.transactions) if (p.deleted && p.debtId === id) out.add(p.id);
+    }
+  }
+  return [...out];
+}
+
 // هل يمكن حذف الحساب؟ فقط إن لم تكن له أي عملية (حتى في المحذوفات)
 export function canDeleteAccount(accountId, state) {
   const used = state.transactions.some((t) => t.accountId === accountId || t.owner === accountId);

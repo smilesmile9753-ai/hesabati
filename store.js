@@ -51,7 +51,7 @@ export async function loadAll() {
   return { transactions, accounts, categories, settings: settings || null, security: security || null, gold, goldPlaces: goldPlaces || [], subs: subscriptions || [] };
 }
 
-// batch = { put: {transactions:[], accounts:[], categories:[], gold:[]}, del: {accounts:[], categories:[]}, meta: {settings, security, goldPlaces} }
+// batch = { put: {transactions:[], accounts:[], categories:[], gold:[]}, del: {transactions:[], accounts:[], categories:[], gold:[]}, meta: {settings, security, goldPlaces} }
 export async function commit(batch) {
   const d = await openDB();
   return new Promise((resolve, reject) => {
@@ -64,7 +64,7 @@ export async function commit(batch) {
       for (const rec of put[name] || []) t.objectStore(name).put(rec);
     }
     const del = batch.del || {};
-    for (const name of ['accounts', 'categories']) {
+    for (const name of ['transactions', 'accounts', 'categories', 'gold']) {
       for (const id of del[name] || []) t.objectStore(name).delete(id);
     }
     const meta = batch.meta || {};

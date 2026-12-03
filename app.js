@@ -4,7 +4,7 @@ import * as F from './format.js';
 import * as DB from './store.js';
 import * as SEC from './security.js';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 const $app = document.getElementById('app');
 const { money, esc, PLACE_NAME, CUR_NAME, SYMBOL } = F;
 
@@ -30,7 +30,8 @@ const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.p
 const isStandalone = () => window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 
 // ---------------------------------------------------------------- الأيقونات
-const I = (d, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${d}</svg>`;
+const I = (d, extra = '') => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${d}</svg>`;
+const APP_MARK = `<div class="app-mark" aria-hidden="true"><svg viewBox="0 0 100 100" width="84" height="84"><rect x="26" y="22" width="40" height="16" rx="4" fill="#D9A55B"/><rect x="18" y="31" width="64" height="47" rx="9" fill="#F6EBDD"/><rect x="50" y="45" width="32" height="19" rx="6" fill="#2E7A72"/><circle cx="60" cy="54.5" r="4.5" fill="#F6EBDD"/></svg></div>`;
 const ICON = {
   home: I('<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>'),
   others: I('<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.8-3 3-4.6 5.5-4.6s4.7 1.6 5.5 4.6M15.5 5.2a3 3 0 0 1 0 5.6M17 14.6c1.9.5 3.1 2 3.6 4.4"/>'),
@@ -224,6 +225,52 @@ async function restoreTx(id) {
   return true;
 }
 
+// ---------- الحذف النهائي من المحذوفات
+function countLabel(n) {
+  if (n === 1) return 'عملية واحدة';
+  if (n === 2) return 'عمليتين';
+  if (n <= 10) return n + ' عمليات';
+  return n + ' عملية';
+}
+function confirmPurge(txIds, goldIds, all = false) {
+  const set = L.purgeSet(txIds, S);
+  const gset = goldIds.filter((id) => S.gold.some((g) => g.id === id && g.deleted));
+  const n = set.length + gset.length;
+  if (!n) return;
+  const extra = set.length - txIds.length;
+  const safe = 'أرصدتك لن تتغير، لأن المحذوفات لا تدخل في أي رصيد.';
+  const text = all
+    ? `ستُحذف ${countLabel(n)} نهائياً، ولن تستطيعي استرجاعها بعد ذلك. ${safe}`
+    : (extra > 0 ? `هذا دَين، وستُحذف معه دفعاته المحذوفة (${countLabel(extra)}). ` : '') + `لن تستطيعي استرجاعها بعد ذلك. ${safe}`;
+  openSheet({
+    title: all ? 'إفراغ المحذوفات؟' : 'حذف نهائي؟',
+    text,
+    actions: [{ label: all ? 'إفراغ المحذوفات' : 'حذف نهائي', kind: 'danger', fn: async () => { closeSheet(); await purgeItems(set, gset); } }],
+  });
+}
+async function purgeItems(txIds, goldIds) {
+  const txRecs = S.transactions.filter((t) => t.deleted && txIds.includes(t.id));
+  const gRecs = S.gold.filter((g) => g.deleted && goldIds.includes(g.id));
+  if (!txRecs.length && !gRecs.length) return;
+  await DB.commit({ del: { transactions: txRecs.map((t) => t.id), gold: gRecs.map((g) => g.id) } });
+  S.transactions = S.transactions.filter((t) => !txRecs.includes(t));
+  S.gold = S.gold.filter((g) => !gRecs.includes(g));
+  recompute();
+  render();
+  const n = txRecs.length + gRecs.length;
+  toast(n === 1 ? 'حُذفت نهائياً' : `حُذفت ${countLabel(n)} نهائياً`, { label: 'تراجع', fn: () => unpurge(txRecs, gRecs) });
+}
+async function unpurge(txRecs, gRecs) {
+  await DB.commit({ put: { transactions: txRecs, gold: gRecs } });
+  const tx = new Set(S.transactions.map((t) => t.id));
+  const gs = new Set(S.gold.map((g) => g.id));
+  S.transactions.push(...txRecs.filter((t) => !tx.has(t.id)));
+  S.gold.push(...gRecs.filter((g) => !gs.has(g.id)));
+  recompute();
+  render();
+  toast('أُعيدت إلى المحذوفات');
+}
+
 async function saveSettings(patch) {
   S.settings = { ...S.settings, ...patch };
   await DB.commit({ meta: { settings: S.settings } });
@@ -300,7 +347,7 @@ const sortedActive = () => L.activeTx(S).sort(L.byDateDesc());
 // ---------------------------------------------------------------- الشاشات
 const VIEWS = {};
 
-VIEWS.boot = () => `<main class="lock"><div class="app-mark" aria-hidden="true">ح</div></main>`;
+VIEWS.boot = () => `<main class="lock">${APP_MARK}</main>`;
 
 // ---------- القفل
 function pinDots(len, filled) {
@@ -319,9 +366,9 @@ VIEWS.lock = () => {
   const face = sec.faceIdCred
     ? `<button type="button" class="btn btn-primary" data-act="faceUnlock">${ICON.face}<span>افتحي بـ Face ID</span></button>` : '';
   return `<main class="lock">
-    <div class="app-mark" aria-hidden="true">ح</div>
+    ${APP_MARK}
     <h1 class="title">حساباتي</h1>
-    <p class="muted" style="display:flex;align-items:center;gap:6px;font-size:14px"><span style="width:16px;height:16px;display:inline-flex">${ICON.lock}</span>اكتبي رمزك السري</p>
+    <p class="muted" style="display:flex;align-items:center;gap:6px;font-size:14px"><span class="ico" style="width:16px;height:16px">${ICON.lock}</span>اكتبي رمزك السري</p>
     <div id="pin-area" style="display:flex;flex-direction:column;gap:16px;align-items:center;width:100%">
       ${pinDots(sec.pinLength, p.value.length)}
       <p class="error ${p.error || waiting ? '' : 'hidden'}" id="pin-err">${esc(waiting ? waitMsg() : p.error)}</p>
@@ -337,7 +384,7 @@ function waitMsg() {
 
 // ---------- أول تشغيل
 VIEWS.install = () => `<main class="lock" style="gap:14px">
-  <div class="app-mark" aria-hidden="true">ح</div>
+  ${APP_MARK}
   <h1 class="title">ثبّتي «حساباتي» أولاً</h1>
   <p class="muted" style="text-align:center;line-height:1.8">حتى تُحفظ بياناتك داخل التطبيق نفسه، افتحيه من أيقونته على الشاشة الرئيسية، لا من Safari.</p>
   <div class="card pad" style="width:100%;display:flex;flex-direction:column;gap:10px;font-size:15px;line-height:1.7">
@@ -355,7 +402,7 @@ VIEWS.setup = () => {
   const dots = idx >= 0 ? `<div class="steps" aria-hidden="true">${steps.map((s, i) => `<i class="${i <= idx ? 'on' : ''}"></i>`).join('')}</div>` : '';
   if (st.step === 'welcome') {
     return `<main class="lock" style="justify-content:center">
-      <div class="app-mark" aria-hidden="true">ح</div>
+      ${APP_MARK}
       <h1 class="title">أهلاً بكِ في حساباتي</h1>
       <p class="muted" style="text-align:center;line-height:1.8;max-width:320px">أموالك الشخصية، وحسابات الآخرين، والديون، بالدولار والشيكل، كلٌّ في مكانه. بياناتك تبقى على هذا الهاتف فقط.</p>
       <div style="width:100%;margin-top:24px"><button type="button" class="btn btn-primary" data-act="setupNext">ابدئي</button></div>
@@ -379,7 +426,7 @@ VIEWS.setup = () => {
   if (st.step === 'faceid') {
     return `<main class="lock" style="justify-content:center">
       ${dots}
-      <div class="app-mark" aria-hidden="true" style="background:var(--accent-soft);color:var(--accent)"><span style="width:44px;height:44px;display:inline-flex">${ICON.face}</span></div>
+      <div class="app-mark" aria-hidden="true" style="background:var(--accent-soft);color:var(--accent)"><span class="ico" style="width:44px;height:44px">${ICON.face}</span></div>
       <h1 class="title" style="font-size:22px">فتح التطبيق بـ Face ID</h1>
       <p class="muted" style="text-align:center;line-height:1.8">أسرع من كتابة الرمز في كل مرة. يبقى الرمز السري احتياطاً.</p>
       <p class="error ${st.error ? '' : 'hidden'}">${esc(st.error || '')}</p>
@@ -860,7 +907,7 @@ VIEWS.opForm = () => {
   } else if (ty !== 'debt_open' && ty !== 'exchange') {
     after.push(`<div class="field"><span class="flabel">المكان</span>${seg('place', [['bank', 'البنك'], ['jawwal', 'جوال باي']])}</div>`);
   }
-  after.push(`<div class="field"><label for="f-date">التاريخ</label><input id="f-date" type="date" data-bind="date" value="${esc(d.date)}" max="2100-12-31"></div>`);
+  after.push(`<div class="field"><label for="f-date">التاريخ</label><input id="f-date" type="date" dir="ltr" data-bind="date" value="${esc(d.date)}" max="2100-12-31"></div>`);
   after.push(`<div class="field"><label for="f-note">ملاحظة</label><input id="f-note" data-bind="note" value="${esc(d.note)}" placeholder="اختياري" maxlength="120"></div>`);
 
   const typeGrid = d.locked ? '' : `<section class="section"><h2 class="h-small">نوع العملية</h2><div class="type-grid">${L.MAIN_TYPES.map((k) => `<button type="button" data-act="setType" data-v="${k}" aria-pressed="${ty === k}">${L.TYPE_LABELS[k]}</button>`).join('')}</div></section>`;
@@ -1005,9 +1052,10 @@ VIEWS.trash = () => {
   const glist = S.gold.filter((g) => g.deleted).sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
   return `<main class="screen">
     ${topbar('المحذوفات')}
-    <p class="hint">العمليات هنا لا تدخل في أي رصيد. اضغطي على عملية لاسترجاعها، فتعود الأرصدة كما كانت.</p>
+    <p class="hint">العمليات هنا لا تدخل في أي رصيد. اضغطي على عملية لاسترجاعها، أو لحذفها نهائياً.</p>
     ${list.length ? `<div class="card" style="padding:2px 14px">${list.map((t) => txRow(t, 'trashMenu')).join('')}</div>` : (glist.length ? '' : '<div class="card"><div class="empty">لا توجد عمليات محذوفة.</div></div>')}
     ${glist.length ? `<h2 class="h-small">حركات الذهب</h2><div class="card" style="padding:2px 14px">${glist.map((g) => goldRow(g, 'trashGoldMenu')).join('')}</div>` : ''}
+    ${list.length || glist.length ? `<button type="button" class="btn btn-danger" data-act="emptyTrash" style="margin-top:8px">${ICON.trash}<span>إفراغ المحذوفات</span></button>` : ''}
   </main>`;
 };
 
@@ -1016,7 +1064,7 @@ VIEWS.pinChange = () => {
   const titles = { verifyOld: 'اكتبي رمزك الحالي', create: 'اختاري الرمز الجديد', confirm: 'أعيدي كتابة الرمز الجديد' };
   const len = p.mode === 'verifyOld' ? S.security.pinLength : p.mode === 'confirm' ? p.first.length : 6;
   const left = p.mode === 'create' && p.value.length >= 4 ? `<button type="button" class="ghost" data-act="pin" data-k="ok" style="font-weight:600">تم</button>`
-    : p.mode === 'verifyOld' && S.security.faceIdCred ? `<button type="button" class="ghost" data-act="faceForPin" aria-label="التحقق بـ Face ID"><span style="width:28px;height:28px;display:inline-flex">${ICON.face}</span></button>` : '';
+    : p.mode === 'verifyOld' && S.security.faceIdCred ? `<button type="button" class="ghost" data-act="faceForPin" aria-label="التحقق بـ Face ID"><span class="ico" style="width:28px;height:28px">${ICON.face}</span></button>` : '';
   return `<main class="lock" style="padding-top:calc(var(--safe-top) + 14px)">
     <div style="width:100%">${topbar('تغيير الرمز السري')}</div>
     <h2 class="h2" style="margin-top:20px">${titles[p.mode]}</h2>
@@ -1125,7 +1173,7 @@ VIEWS.goldForm = () => {
       <div class="field"><label for="g-w">الوزن</label><span style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><input id="g-w" data-gbind="weightStr" inputmode="decimal" placeholder="0" value="${esc(d.weightStr)}" style="font-size:20px;font-weight:600;max-width:140px" autocomplete="off"><span class="muted">غرام</span></span></div>
       <div class="field stack"><span class="flabel">العيار</span>${karats}</div>
       <div class="field"><label for="g-p">المكان</label><select id="g-p" data-gbind="placeId" data-rerender="1">${placeOpts}</select></div>
-      <div class="field"><label for="g-d">التاريخ</label><input id="g-d" type="date" data-gbind="date" value="${esc(d.date)}"></div>
+      <div class="field"><label for="g-d">التاريخ</label><input id="g-d" type="date" dir="ltr" data-gbind="date" value="${esc(d.date)}"></div>
       <div class="field"><label for="g-n">ملاحظة</label><input id="g-n" data-gbind="note" value="${esc(d.note)}" placeholder="اختياري" maxlength="120"></div>
     </div>
     ${d.kind === 'in' ? `<h2 class="h-small">تكلفة الشراء (اختياري، للتذكير فقط)</h2>
@@ -1205,7 +1253,7 @@ VIEWS.subForm = () => {
       <div class="field stack"><span class="flabel">يُدفع من</span>${seg('place', [['bank', 'البنك'], ['jawwal', 'جوال باي']])}</div>
       <div class="field stack"><span class="flabel">يتجدد</span>${seg('period', [['1', 'شهري'], ['12', 'سنوي'], ['custom', 'مدة أخرى']])}</div>
       ${d.period === 'custom' ? `<div class="field"><label for="s-months">كل كم شهراً؟</label><input id="s-months" data-sbind="monthsStr" inputmode="numeric" value="${esc(d.monthsStr)}" placeholder="مثلاً 3"></div>` : ''}
-      <div class="field"><label for="s-next">موعد التجديد القادم</label><input id="s-next" type="date" data-sbind="nextDate" value="${esc(d.nextDate)}"></div>
+      <div class="field"><label for="s-next">موعد التجديد القادم</label><input id="s-next" type="date" dir="ltr" data-sbind="nextDate" value="${esc(d.nextDate)}"></div>
     </div>
     <p class="error ${ui.formError ? '' : 'hidden'}">${esc(ui.formError)}</p>
     <div class="form-actions">
@@ -1405,7 +1453,10 @@ ACT.trashMenu = (el) => {
   openSheet({
     title: describe(t).title,
     html: `<p style="font-size:22px;font-weight:600;color:var(--ink)"><span class="num">${money(t.amount, t.currency)}</span></p>`,
-    actions: [{ label: 'استرجاع', kind: 'primary', fn: async () => { closeSheet(); await restoreTx(t.id); } }],
+    actions: [
+      { label: 'استرجاع', kind: 'primary', fn: async () => { closeSheet(); await restoreTx(t.id); } },
+      { label: 'حذف نهائي', kind: 'danger', fn: () => confirmPurge([t.id], []) },
+    ],
   });
 };
 
@@ -1740,8 +1791,14 @@ ACT.trashGoldMenu = (el) => {
   openSheet({
     title: (e.kind === 'in' ? 'إضافة ذهب' : 'إخراج ذهب') + ' · ' + goldPlaceName(e.placeId),
     html: `<p style="font-size:22px;font-weight:600;color:var(--ink)"><span class="num">${F.grams(e.mg)}</span> · عيار ${e.karat}</p>`,
-    actions: [{ label: 'استرجاع', kind: 'primary', fn: async () => { closeSheet(); await restoreGold(e.id); } }],
+    actions: [
+      { label: 'استرجاع', kind: 'primary', fn: async () => { closeSheet(); await restoreGold(e.id); } },
+      { label: 'حذف نهائي', kind: 'danger', fn: () => confirmPurge([], [e.id]) },
+    ],
   });
+};
+ACT.emptyTrash = () => {
+  confirmPurge(S.transactions.filter((t) => t.deleted).map((t) => t.id), S.gold.filter((g) => g.deleted).map((g) => g.id), true);
 };
 ACT.goldPlaceMenu = (el) => {
   const p = S.goldPlaces.find((x) => x.id === el.dataset.id);

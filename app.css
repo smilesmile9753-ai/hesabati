@@ -114,6 +114,9 @@ button.row{cursor:pointer}
 .btn-secondary{background:var(--card);color:var(--ink);border:1px solid var(--line)}
 .btn-danger{background:var(--danger-bg);color:var(--danger)}
 .btn[disabled]{opacity:.5}
+.btn svg{width:20px;height:20px;flex-shrink:0}
+.ico{display:inline-flex;flex-shrink:0}.ico svg{width:100%;height:100%}
+svg{flex-shrink:0}
 .pill-btn{min-height:44px;padding:0 14px;border-radius:22px;border:1px solid var(--accent);background:var(--card);color:var(--accent);font-size:14px;font-weight:500;display:flex;align-items:center;gap:6px;white-space:nowrap}
 .pill-btn svg{width:16px;height:16px}
 
@@ -138,7 +141,8 @@ button.row{cursor:pointer}
 .field>label,.field>.flabel{font-size:14px;color:var(--muted);flex-shrink:0}
 .field input,.field select{font-size:16px;border:0;background:transparent;min-height:44px;text-align:left;flex:1;min-width:0;outline-offset:2px}
 .field select{direction:rtl;text-align:left;text-align-last:left;-webkit-appearance:none;appearance:none;padding-left:4px}
-.field input[type="date"]{direction:ltr;text-align:left;-webkit-appearance:none}
+.field input[type="date"]{direction:ltr;text-align:left;-webkit-appearance:none;unicode-bidi:isolate}
+.field input[type="date"]::-webkit-date-and-time-value{direction:ltr;text-align:left;unicode-bidi:isolate}
 .field.stack{flex-direction:column;align-items:stretch;gap:8px;padding:12px 0}
 .field.stack input{text-align:right;border:1px solid var(--line);border-radius:12px;padding:0 12px;background:var(--bg)}
 .amount-box{display:flex;flex-direction:column;align-items:center;gap:10px;padding:4px 0}
@@ -168,7 +172,8 @@ button.row{cursor:pointer}
 
 /* القفل */
 .lock{min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:calc(var(--safe-top) + 40px) 28px calc(var(--safe-bottom) + 28px);gap:16px;max-width:480px;margin:0 auto}
-.app-mark{width:84px;height:84px;border-radius:24px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:42px;font-weight:600;line-height:1}
+.app-mark{width:84px;height:84px;border-radius:24px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:42px;font-weight:600;line-height:1;overflow:hidden;flex-shrink:0}
+.app-mark svg{width:100%;height:100%}
 .pin-dots{display:flex;gap:14px;justify-content:center;direction:ltr;min-height:16px}
 .pin-dots i{width:14px;height:14px;border-radius:7px;border:1.5px solid var(--accent)}
 .pin-dots i.on{background:var(--accent)}
