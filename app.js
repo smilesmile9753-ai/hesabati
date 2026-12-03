@@ -4,7 +4,7 @@ import * as F from './format.js';
 import * as DB from './store.js';
 import * as SEC from './security.js';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const $app = document.getElementById('app');
 const { money, esc, PLACE_NAME, CUR_NAME, SYMBOL } = F;
 
@@ -241,6 +241,13 @@ function describe(t) {
     case 'expense': title = catName(t.categoryId); sub = 'مصروف · ' + place; icon = ICON.cart; sign = 'neg'; break;
     case 'income': title = catName(t.categoryId); sub = 'دخل · ' + place; icon = ICON.down; ico = 'in'; sign = 'pos'; break;
     case 'transfer': title = 'نقل' + (t.owner && t.owner !== L.ME ? ' · ' + accName(t.owner) : ''); sub = 'من ' + place + ' إلى ' + PLACE_NAME[t.placeTo]; cls = 'muted'; break;
+    case 'exchange': {
+      const r = L.exchangeRate(t);
+      title = 'صرف ' + (t.currency === 'USD' ? 'دولار إلى شيكل' : 'شيكل إلى دولار') + (t.owner && t.owner !== L.ME ? ' · ' + accName(t.owner) : '');
+      sub = 'أعطيتُ ' + money(t.amount, t.currency) + ' · بسعر ' + F.num(r, 4);
+      icon = ICON.swap; ico = 'in';
+      break;
+    }
     case 'deposit': title = 'إيداع في حساب ' + accName(t.accountId); sub = 'حسابات الآخرين · ' + place; icon = ICON.down; ico = 'in'; sign = 'pos'; break;
     case 'withdraw': title = 'سحب من حساب ' + accName(t.accountId); sub = 'حسابات الآخرين · ' + place; icon = ICON.up; sign = 'neg'; break;
     case 'borrow': title = 'استلاف من ' + accName(t.accountId); sub = 'دَين عليّ · ' + place; ico = 'debt'; cls = 'warm'; break;
@@ -255,7 +262,8 @@ function describe(t) {
   if (t.rate && d && t.currency !== d.currency) sub += ' · بسعر ' + t.rate;
   if (t.note) sub += ' · ' + t.note;
   let amount;
-  if (sign === 'neg') amount = nPlain(-t.amount, t.currency);
+  if (t.type === 'exchange') amount = nPlain(t.amountTo, t.currencyTo, 'always', 'pos');
+  else if (sign === 'neg') amount = nPlain(-t.amount, t.currency);
   else if (sign === 'pos') amount = nPlain(t.amount, t.currency, 'always', 'pos');
   else amount = nPlain(t.amount, t.currency, 'never', cls === 'muted' ? 'muted' : '');
   return { title, sub, icon, ico, amount };
@@ -660,7 +668,7 @@ function newDraft(preset = {}) {
     mode: 'add', id: null, createdAt: null, locked: !!preset.lockType,
     type: preset.type || 'expense', amountStr: '', currency: ui.lastCurrency || 'ILS', place: ui.lastPlace || 'bank', placeTo: 'jawwal',
     categoryId: null, accountId: preset.accountId || (S.accounts[0] || {}).id || null, owner: preset.owner || L.ME,
-    person: '', debtId: preset.debtId || null, rateStr: String(S.settings.rate || ''), date: F.today(), note: '',
+    person: '', debtId: preset.debtId || null, rateStr: String(S.settings.rate || ''), date: F.today(), note: '', amountToStr: '',
     debtKind: preset.debtKind || 'receivable', personKey: preset.personKey || null,
   };
   normalizeDraft(d, true);
@@ -674,6 +682,7 @@ function draftFromTx(t) {
     categoryId: t.categoryId || null, accountId: t.accountId || (S.accounts[0] || {}).id || null, owner: t.owner || L.ME,
     person: t.person || '', debtId: t.debtId || null, rateStr: t.rate ? String(t.rate) : String(S.settings.rate || ''),
     date: t.date, note: t.note || '', debtKind: t.debtKind || 'receivable',
+    amountToStr: t.amountTo ? F.plainNumber(t.amountTo) : '',
   };
   normalizeDraft(d, false);
   return d;
@@ -701,11 +710,16 @@ function normalizeDraft(d, fresh) {
       if (fresh && d.mode === 'add') d.currency = debt.currency;
     }
   }
-  const ownerMatters = ['transfer', 'lend', 'opening', 'collect'].includes(ty) || (ty === 'debt_open' && d.debtKind === 'receivable');
+  const ownerMatters = ['transfer', 'exchange', 'lend', 'opening', 'collect'].includes(ty) || (ty === 'debt_open' && d.debtKind === 'receivable');
   if (!ownerMatters || !S.accounts.find((a) => a.id === d.owner)) d.owner = L.ME;
   if (ty === 'transfer') {
     d.currency = 'ILS';
     d.placeTo = d.place === 'bank' ? 'jawwal' : 'bank';
+  }
+  if (ty === 'exchange') {
+    // الدولار في البنك دائماً، والشيكل في البنك أو جوال باي
+    if (d.currency === 'USD') { d.place = 'bank'; if (!L.PLACES.includes(d.placeTo)) d.placeTo = 'bank'; }
+    else d.placeTo = 'bank';
   }
   if (ty !== 'debt_open' && d.place === 'jawwal') d.currency = 'ILS';
 }
@@ -723,6 +737,12 @@ function buildTx(d) {
   switch (d.type) {
     case 'expense': case 'income': tx.categoryId = d.categoryId; break;
     case 'transfer': tx.placeTo = d.placeTo; tx.owner = d.owner; break;
+    case 'exchange': {
+      const amountTo = F.parseAmount(d.amountToStr);
+      if (!Number.isFinite(amountTo)) return { error: 'اكتبي المبلغ الذي أخذتِه بالأرقام.' };
+      tx.owner = d.owner; tx.placeTo = d.placeTo; tx.currencyTo = d.currency === 'USD' ? 'ILS' : 'USD'; tx.amountTo = amountTo;
+      break;
+    }
     case 'deposit': case 'withdraw': case 'borrow': tx.accountId = d.accountId; break;
     case 'opening': tx.owner = d.owner; break;
     case 'lend': tx.owner = d.owner; tx.person = (d.person || '').trim().slice(0, 40); break;
@@ -747,6 +767,12 @@ function buildTx(d) {
 }
 
 function convHint(d) {
+  if (d.type === 'exchange') {
+    const a = F.parseAmount(d.amountStr), b = F.parseAmount(d.amountToStr);
+    if (!(a > 0) || !(b > 0)) return 'اكتبي المبلغين ليظهر السعر.';
+    const r = d.currency === 'USD' ? b / a : a / b;
+    return 'السعر: 1 $ = ' + F.num(r, 4) + ' ₪';
+  }
   if (!(d.type === 'repay' || d.type === 'collect')) return '';
   const debt = S.c.debtMap.get(d.debtId);
   if (!debt || debt.currency === d.currency) return '';
@@ -799,10 +825,18 @@ VIEWS.opForm = () => {
     rows.push(`<div class="field"><label for="f-person">اسم الشخص</label><input id="f-person" data-bind="person" value="${esc(d.person)}" list="people" maxlength="40" autocomplete="off" placeholder="مثلاً أحمد"><datalist id="people">${names.map((x) => `<option value="${esc(x)}"></option>`).join('')}</datalist></div>`);
     rows.push(select('owner', 'صاحب المال', ownerOpts));
   }
-  if (ty === 'transfer' || ty === 'opening') rows.push(select('owner', 'المال لمن', ownerOpts));
+  if (ty === 'transfer' || ty === 'opening' || ty === 'exchange') rows.push(select('owner', 'المال لمن', ownerOpts));
+  if (ty === 'exchange') rows.push(`<div class="field stack"><span class="flabel">الاتجاه</span>${seg('currency', [['USD', 'دولار ← شيكل'], ['ILS', 'شيكل ← دولار']])}</div>`);
 
   const usdDisabled = ty === 'transfer';
-  const amountBox = `<section class="amount-box">
+  const fromUSD = d.currency === 'USD';
+  const shekelKey = fromUSD ? 'placeTo' : 'place';
+  const exchangeBox = `<div class="card fields">
+    <div class="field"><label for="f-amount">أعطيتُ ${fromUSD ? '(من البنك)' : ''}</label><span style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><input id="f-amount" data-bind="amountStr" inputmode="decimal" placeholder="0" value="${esc(d.amountStr)}" autocomplete="off" style="font-size:20px;font-weight:600;max-width:150px"><span class="muted">${fromUSD ? '$' : '₪'}</span></span></div>
+    <div class="field"><label for="f-amountTo">أخذتُ ${fromUSD ? '' : '(إلى البنك)'}</label><span style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><input id="f-amountTo" data-bind="amountToStr" inputmode="decimal" placeholder="0" value="${esc(d.amountToStr)}" autocomplete="off" style="font-size:20px;font-weight:600;max-width:150px"><span class="muted">${fromUSD ? '₪' : '$'}</span></span></div>
+    <div class="field"><span class="flabel">${fromUSD ? 'يدخل الشيكل إلى' : 'الشيكل من'}</span>${seg(shekelKey, [['bank', 'البنك'], ['jawwal', 'جوال باي']])}</div>
+  </div>`;
+  const amountBox = ty === 'exchange' ? exchangeBox : `<section class="amount-box">
     <label for="f-amount" class="hint">المبلغ</label>
     <input id="f-amount" data-bind="amountStr" inputmode="decimal" placeholder="0" value="${esc(d.amountStr)}" autocomplete="off">
     ${seg('currency', [['USD', '$ دولار', usdDisabled], ['ILS', '₪ شيكل']])}
@@ -821,7 +855,7 @@ VIEWS.opForm = () => {
   if (ty === 'transfer') {
     after.push(`<div class="field"><span class="flabel">من</span>${seg('place', [['bank', 'البنك'], ['jawwal', 'جوال باي']])}</div>`);
     after.push(`<div class="field"><span class="flabel">إلى</span><span style="font-weight:500">${PLACE_NAME[d.placeTo]}</span></div>`);
-  } else if (ty !== 'debt_open') {
+  } else if (ty !== 'debt_open' && ty !== 'exchange') {
     after.push(`<div class="field"><span class="flabel">المكان</span>${seg('place', [['bank', 'البنك'], ['jawwal', 'جوال باي']])}</div>`);
   }
   after.push(`<div class="field"><label for="f-date">التاريخ</label><input id="f-date" type="date" data-bind="date" value="${esc(d.date)}" max="2100-12-31"></div>`);
@@ -836,6 +870,7 @@ VIEWS.opForm = () => {
     lend: 'المبلغ يخرج من مال صاحبه، ويُسجَّل دَيناً له حتى يُسدَّد.',
     collect: 'يعود المبلغ إلى صاحب المال تلقائياً.',
     transfer: 'النقل يغيّر مكان المال فقط، ولا يغيّر أي رصيد.',
+    exchange: 'الصرف يبدّل العملة عند صاحب المال نفسه، ولا يُحسب مصروفاً ولا دخلاً.',
     debt_open: 'لدَين موجود من قبل. لا يغيّر أرصدة الأماكن.',
     opening: 'الرصيد الموجود عند بدء استخدام التطبيق.',
   }[ty];
@@ -863,7 +898,7 @@ const FILTERS = [
   ['flow', 'مصروف ودخل', (t) => t.type === 'expense' || t.type === 'income'],
   ['debts', 'ديون', (t) => ['borrow', 'repay', 'lend', 'collect', 'debt_open'].includes(t.type)],
   ['others', 'حسابات الآخرين', (t) => ['deposit', 'withdraw', 'borrow', 'repay'].includes(t.type) || (t.owner && t.owner !== L.ME)],
-  ['transfer', 'نقل', (t) => t.type === 'transfer'],
+  ['transfer', 'نقل وصرف', (t) => t.type === 'transfer' || t.type === 'exchange'],
   ['opening', 'أرصدة افتتاحية', (t) => t.type === 'opening'],
 ];
 VIEWS.history = () => {
@@ -880,6 +915,15 @@ VIEWS.history = () => {
 };
 
 // ---------- التقارير
+function countWord(c) { return c === 1 ? 'عملية واحدة' : c === 2 ? 'عمليتان' : c <= 10 ? c + ' عمليات' : c + ' عملية'; }
+function exchangeReport(ex) {
+  const rows = [];
+  if (ex.USD.count) rows.push(`<div class="row" style="align-items:flex-start"><span style="display:flex;flex-direction:column;gap:2px"><b style="font-weight:600">بعتُ دولاراً</b><span class="hint">متوسط السعر <span class="num">${F.num(ex.USD.received / ex.USD.given, 4)}</span> · ${countWord(ex.USD.count)}</span></span><span class="amounts" style="font-size:14px">${nPlain(ex.USD.given, 'USD')} ← ${nPlain(ex.USD.received, 'ILS')}</span></div>`);
+  if (ex.ILS.count) rows.push(`<div class="row" style="align-items:flex-start"><span style="display:flex;flex-direction:column;gap:2px"><b style="font-weight:600">اشتريتُ دولاراً</b><span class="hint">متوسط السعر <span class="num">${F.num(ex.ILS.given / ex.ILS.received, 4)}</span> · ${countWord(ex.ILS.count)}</span></span><span class="amounts" style="font-size:14px">${nPlain(ex.ILS.given, 'ILS')} ← ${nPlain(ex.ILS.received, 'USD')}</span></div>`);
+  if (!rows.length) return '';
+  return `<section class="section"><h2 class="h2">صرف العملات</h2><div class="card rows">${rows.join('')}</div></section>`;
+}
+
 VIEWS.reports = () => {
   const r = L.monthReport(S, ui.reportMonth, ui.reportCur);
   const cur = ui.reportCur;
@@ -906,7 +950,8 @@ VIEWS.reports = () => {
     <section class="section"><h2 class="h2">المصاريف حسب التصنيف</h2>
       <div class="card pad" style="display:flex;flex-direction:column;gap:12px">${bars || '<div class="empty" style="padding:8px">لا توجد مصاريف بهذه العملة في هذا الشهر.</div>'}</div>
     </section>
-    <p class="hint">التقارير تشمل مصاريفك ودخلك الشخصي فقط، لكل عملة وحدها.</p>
+    ${exchangeReport(r.exchanges)}
+    <p class="hint">التقارير تشمل مالك الشخصي فقط. الصرف يظهر وحده، ولا يُحسب دخلاً ولا مصروفاً.</p>
   </main>`;
 };
 
@@ -1720,7 +1765,7 @@ document.addEventListener('input', (e) => {
   if (el.dataset.gbind && ui.gdraft) { ui.gdraft[el.dataset.gbind] = el.value; updateGoldHints(); return; }
   if (!el.dataset.bind || !ui.draft) return;
   ui.draft[el.dataset.bind] = el.value;
-  if (el.dataset.bind === 'amountStr' || el.dataset.bind === 'rateStr') {
+  if (el.dataset.bind === 'amountStr' || el.dataset.bind === 'rateStr' || el.dataset.bind === 'amountToStr') {
     const h = document.getElementById('conv-hint');
     if (h) h.textContent = convHint(ui.draft);
   }

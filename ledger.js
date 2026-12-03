@@ -11,6 +11,7 @@ export const TYPE_LABELS = {
   expense: 'مصروف',
   income: 'دخل',
   transfer: 'نقل',
+  exchange: 'صرف عملة',
   deposit: 'إيداع في حساب',
   withdraw: 'سحب من حساب',
   borrow: 'استلاف من حساب',
@@ -22,7 +23,7 @@ export const TYPE_LABELS = {
 };
 
 // الأنواع التي تظهر في زر + (الرصيد الافتتاحي والدَّين القائم لهما مداخل خاصة)
-export const MAIN_TYPES = ['expense', 'income', 'transfer', 'deposit', 'withdraw', 'borrow', 'repay', 'lend', 'collect'];
+export const MAIN_TYPES = ['expense', 'income', 'transfer', 'exchange', 'deposit', 'withdraw', 'borrow', 'repay', 'lend', 'collect'];
 export const DEBT_CREATING = ['borrow', 'lend', 'debt_open'];
 export const DEBT_PAYING = ['repay', 'collect'];
 
@@ -88,6 +89,11 @@ export function compute(state) {
       case 'transfer':
         add(t.owner || ME, t.place, t.currency, -a);
         add(t.owner || ME, t.placeTo, t.currency, a);
+        break;
+      case 'exchange':
+        // صرف: ينقص من عملة ويُضاف إلى الأخرى عند صاحب المال نفسه
+        add(t.owner || ME, t.place, t.currency, -a);
+        add(t.owner || ME, t.placeTo, t.currencyTo, t.amountTo);
         break;
       case 'deposit': add(t.accountId, t.place, t.currency, a); break;
       case 'withdraw': add(t.accountId, t.place, t.currency, -a); break;
@@ -220,6 +226,12 @@ export function validateTx(tx, state) {
       if (!PLACE_CURRENCIES[tx.placeTo].includes(tx.currency)) return 'النقل إلى جوال باي أو منه بالشيكل فقط.';
       if (!validOwner(tx.owner || ME)) return 'صاحب المال غير معروف.';
       break;
+    case 'exchange':
+      if (!CURRENCIES.includes(tx.currencyTo) || tx.currencyTo === tx.currency) return 'اختاري اتجاه الصرف.';
+      if (!Number.isInteger(tx.amountTo) || tx.amountTo <= 0) return 'اكتبي المبلغ الذي أخذتِه، أكبر من صفر.';
+      if (!PLACES.includes(tx.placeTo) || !PLACE_CURRENCIES[tx.placeTo].includes(tx.currencyTo)) return 'الدولار يكون في البنك فقط.';
+      if (!validOwner(tx.owner || ME)) return 'صاحب المال غير معروف.';
+      break;
     case 'deposit':
     case 'withdraw':
     case 'borrow':
@@ -322,7 +334,24 @@ export function monthReport(state, month, cur) {
   const byCategory = [...byCat.entries()]
     .map(([categoryId, amount]) => ({ categoryId, name: catName(categoryId), amount }))
     .sort((a, b) => b.amount - a.amount);
-  return { income, expense, diff: income - expense, byCategory };
+  return { income, expense, diff: income - expense, byCategory, exchanges: monthExchanges(state, month) };
+}
+
+// عمليات صرف مالي الشخصي في الشهر، حسب الاتجاه
+export function monthExchanges(state, month) {
+  const out = { USD: { given: 0, received: 0, count: 0 }, ILS: { given: 0, received: 0, count: 0 } };
+  for (const t of activeTx(state)) {
+    if (t.type !== 'exchange' || (t.owner || ME) !== ME || !t.date.startsWith(month)) continue;
+    const x = out[t.currency];
+    x.given += t.amount; x.received += t.amountTo; x.count += 1;
+  }
+  return out;
+}
+
+// سعر الصرف من عملية صرف: كم شيكلاً للدولار الواحد
+export function exchangeRate(t) {
+  if (!t.amount || !t.amountTo) return NaN;
+  return t.currency === 'USD' ? t.amountTo / t.amount : t.amount / t.amountTo;
 }
 
 export const DEFAULT_CATEGORIES = [
