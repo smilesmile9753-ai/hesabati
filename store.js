@@ -36,7 +36,7 @@ export async function openDB() {
 export async function loadAll() {
   const d = await openDB();
   const t = d.transaction(STORES, 'readonly');
-  const [transactions, accounts, categories, settings, security, gold, goldPlaces] = await Promise.all([
+  const [transactions, accounts, categories, settings, security, gold, goldPlaces, subscriptions] = await Promise.all([
     req(t.objectStore('transactions').getAll()),
     req(t.objectStore('accounts').getAll()),
     req(t.objectStore('categories').getAll()),
@@ -44,10 +44,11 @@ export async function loadAll() {
     req(t.objectStore('meta').get('security')),
     req(t.objectStore('gold').getAll()),
     req(t.objectStore('meta').get('goldPlaces')),
+    req(t.objectStore('meta').get('subscriptions')),
   ]);
   categories.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   accounts.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
-  return { transactions, accounts, categories, settings: settings || null, security: security || null, gold, goldPlaces: goldPlaces || [] };
+  return { transactions, accounts, categories, settings: settings || null, security: security || null, gold, goldPlaces: goldPlaces || [], subs: subscriptions || [] };
 }
 
 // batch = { put: {transactions:[], accounts:[], categories:[], gold:[]}, del: {accounts:[], categories:[]}, meta: {settings, security, goldPlaces} }
@@ -87,6 +88,7 @@ export async function replaceAll(data, security) {
     const m = t.objectStore('meta');
     m.put(data.settings, 'settings');
     m.put(data.goldPlaces || [], 'goldPlaces');
+    m.put(data.subscriptions || [], 'subscriptions');
     if (security) m.put(security, 'security');
   });
 }

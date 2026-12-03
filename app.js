@@ -4,12 +4,12 @@ import * as F from './format.js';
 import * as DB from './store.js';
 import * as SEC from './security.js';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const $app = document.getElementById('app');
 const { money, esc, PLACE_NAME, CUR_NAME, SYMBOL } = F;
 
 // ---------------------------------------------------------------- الحالة
-const S = { settings: null, security: null, accounts: [], categories: [], transactions: [], gold: [], goldPlaces: [], c: null, g: null };
+const S = { settings: null, security: null, accounts: [], categories: [], transactions: [], gold: [], goldPlaces: [], subs: [], c: null, g: null };
 let route = { name: 'boot', params: {} };
 let stack = [];
 const ui = {
@@ -36,6 +36,7 @@ const ICON = {
   others: I('<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.8-3 3-4.6 5.5-4.6s4.7 1.6 5.5 4.6M15.5 5.2a3 3 0 0 1 0 5.6M17 14.6c1.9.5 3.1 2 3.6 4.4"/>'),
   debts: I('<path d="M7 7h12l-3-3M17 17H5l3 3"/>'),
   reports: I('<path d="M5 20V11M12 20V5M19 20v-6"/>'),
+  subs: I('<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/><path d="M9.5 14.5l1.8 1.8 3.4-3.4"/>'),
   plus: I('<path d="M12 6v12M6 12h12"/>', 'stroke-width="2"'),
   settings: I('<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>'),
   back: I('<path d="M10 6l6 6-6 6"/>'),
@@ -64,7 +65,7 @@ function tab(name) { stack = []; route = { name, params: {} }; render(true); }
 
 const TAB_OF = {
   home: 'home', history: 'home', settings: 'home', categories: 'home', trash: 'home', rate: 'home',
-  others: 'others', account: 'others', debts: 'debts', debt: 'debts', person: 'debts', reports: 'reports', gold: 'home',
+  others: 'others', account: 'others', debts: 'debts', debt: 'debts', person: 'debts', reports: 'home', gold: 'home', subs: 'subs',
 };
 
 function render(scrollTop = false) {
@@ -85,7 +86,7 @@ function tabbar(active) {
     ${item('others', 'حسابات الآخرين', ICON.others)}
     <button type="button" data-act="newOp" aria-label="إضافة عملية"><span class="fab">${ICON.plus}</span></button>
     ${item('debts', 'الديون', ICON.debts)}
-    ${item('reports', 'التقارير', ICON.reports)}
+    ${item('subs', 'الاشتراكات', ICON.subs)}
   </nav>`;
 }
 
@@ -238,7 +239,7 @@ function describe(t) {
   let title = L.TYPE_LABELS[t.type], sub = '', icon = ICON.swap, ico = '', sign = 'never', cls = '';
   const d = t.debtId ? S.c.debtMap.get(t.debtId) : null;
   switch (t.type) {
-    case 'expense': title = catName(t.categoryId); sub = 'مصروف · ' + place; icon = ICON.cart; sign = 'neg'; break;
+    case 'expense': title = t.subName || catName(t.categoryId); sub = (t.subscriptionId ? 'اشتراك · ' : 'مصروف · ') + place; icon = t.subscriptionId ? ICON.subs : ICON.cart; sign = 'neg'; break;
     case 'income': title = catName(t.categoryId); sub = 'دخل · ' + place; icon = ICON.down; ico = 'in'; sign = 'pos'; break;
     case 'transfer': title = 'نقل' + (t.owner && t.owner !== L.ME ? ' · ' + accName(t.owner) : ''); sub = 'من ' + place + ' إلى ' + PLACE_NAME[t.placeTo]; cls = 'muted'; break;
     case 'exchange': {
@@ -429,6 +430,7 @@ VIEWS.home = () => {
   return `<main class="screen">
     <header class="topbar"><h1 class="title" style="text-align:right">حساباتي</h1><button type="button" class="icon-btn" data-act="go" data-to="settings" aria-label="الإعدادات">${ICON.settings}</button></header>
     ${banner}
+    ${subsBanners()}
     <section class="hero" aria-label="صافي أموالي">
       <span class="lbl">صافي أموالي</span>
       <div class="hero-pair">
@@ -936,7 +938,7 @@ VIEWS.reports = () => {
   }).join('');
   const tile = (label, v, cls = '', sign) => `<div class="mini"><span class="lbl">${label}</span><span class="val">${nPlain(v, cur, sign, cls)}</span></div>`;
   return `<main class="screen">
-    <h1 class="title">التقارير</h1>
+    ${topbar('التقارير')}
     <div style="display:flex;align-items:center;justify-content:space-between">
       <button type="button" class="icon-btn" data-act="month" data-v="-1" aria-label="الشهر السابق">${ICON.back}</button>
       <b style="font-size:16px;font-weight:600">${esc(F.monthLabel(ui.reportMonth))}</b>
@@ -950,6 +952,7 @@ VIEWS.reports = () => {
     <section class="section"><h2 class="h2">المصاريف حسب التصنيف</h2>
       <div class="card pad" style="display:flex;flex-direction:column;gap:12px">${bars || '<div class="empty" style="padding:8px">لا توجد مصاريف بهذه العملة في هذا الشهر.</div>'}</div>
     </section>
+    ${subsReport(L.monthSubscriptions(S, ui.reportMonth))}
     ${exchangeReport(r.exchanges)}
     <p class="hint">التقارير تشمل مالك الشخصي فقط. الصرف يظهر وحده، ولا يُحسب دخلاً ولا مصروفاً.</p>
   </main>`;
@@ -963,6 +966,8 @@ VIEWS.settings = () => {
   const catCount = S.categories.length;
   return `<main class="screen">
     ${topbar('الإعدادات')}
+    <section class="section"><h2 class="h-small">التقارير</h2>
+      <div class="card rows"><button type="button" class="row" data-act="go" data-to="reports"><span style="display:flex;align-items:center;gap:10px"><span style="width:20px;height:20px;display:inline-flex;color:var(--accent)">${ICON.reports}</span>التقارير الشهرية</span>${ICON.chev}</button></div></section>
     <section class="section"><h2 class="h-small">الحسابات</h2>
       <div class="card rows">
         <button type="button" class="row" data-act="go" data-to="categories"><span>التصنيفات</span><span class="muted" style="display:flex;align-items:center;gap:6px">${catCount} ${catCount >= 3 && catCount <= 10 ? 'تصنيفات' : 'تصنيفاً'}${ICON.chev}</span></button>
@@ -1134,6 +1139,78 @@ VIEWS.goldForm = () => {
     <div class="form-actions">
       <button type="button" class="btn btn-primary" data-act="saveGold">حفظ</button>
       ${d.mode === 'edit' ? `<button type="button" class="btn btn-danger" data-act="trashGoldForm">${ICON.trash}<span>نقل إلى المحذوفات</span></button>` : ''}
+    </div>
+  </main>`;
+};
+
+// ---------------------------------------------------------------- الاشتراكات
+function dayWord(n) { return n === 1 ? 'يوم' : n === 2 ? 'يومين' : n <= 10 ? n + ' أيام' : n + ' يوماً'; }
+function periodLabel(m) { return m === 1 ? 'شهري' : m === 12 ? 'سنوي' : m <= 10 ? 'كل ' + m + ' أشهر' : 'كل ' + m + ' شهراً'; }
+function dueText(s) {
+  const d = L.daysBetween(F.today(), s.nextDate);
+  if (d < 0) return 'فات موعده منذ ' + dayWord(-d);
+  if (d === 0) return 'يتجدد اليوم';
+  if (d === 1) return 'يتجدد غداً';
+  return 'يتجدد بعد ' + dayWord(d);
+}
+function subsBanners() {
+  const due = L.dueSubs(S.subs, F.today());
+  if (!due.length) return '';
+  const cards = due.slice(0, 3).map((s) => {
+    const late = L.daysBetween(F.today(), s.nextDate) < 0;
+    return `<section class="sub-banner ${late ? 'late' : ''}" aria-label="تذكير اشتراك ${esc(s.name)}">
+      <div class="sub-banner-top"><span><b>${esc(s.name)}</b><span class="sub-when">${dueText(s)} · ${esc(F.dateLabel(s.nextDate))}</span></span><span class="num" style="font-weight:600;font-size:16px">${money(s.amount, s.currency)}</span></div>
+      <div class="grid2"><button type="button" class="btn btn-primary sm" data-act="subPaid" data-id="${esc(s.id)}">دفعتُ</button><button type="button" class="btn btn-secondary sm" data-act="subCancel" data-id="${esc(s.id)}">ألغيتُ الاشتراك</button></div>
+    </section>`;
+  }).join('');
+  return cards + (due.length > 3 ? `<button type="button" class="link-btn" data-act="tab" data-to="subs">وغيرها ${due.length - 3} اشتراكات قريبة</button>` : '');
+}
+function subRow(s) {
+  const due = s.status !== 'cancelled' && L.daysBetween(F.today(), s.nextDate) <= 3;
+  const late = due && L.daysBetween(F.today(), s.nextDate) < 0;
+  const tag = s.status === 'cancelled' ? '<span class="tag">ملغى</span>' : due ? `<span class="tag ${late ? 'danger' : 'warm'}">${late ? 'فات موعده' : 'قريباً'}</span>` : '';
+  const sub = s.status === 'cancelled' ? periodLabel(s.months) + ' · ' + PLACE_NAME[s.place] : periodLabel(s.months) + ' · التالي ' + F.dateLabel(s.nextDate) + ' · ' + PLACE_NAME[s.place];
+  return `<button type="button" class="tx" data-act="subMenu" data-id="${esc(s.id)}">
+    <span class="tx-ico ${s.status === 'cancelled' ? '' : 'in'}">${ICON.subs}</span>
+    <span class="tx-main"><span class="tx-title">${esc(s.name)} ${tag}</span><span class="tx-sub">${esc(sub)}</span></span>
+    <span class="tx-amt">${nPlain(s.amount, s.currency)}</span></button>`;
+}
+VIEWS.subs = () => {
+  const active = S.subs.filter((s) => s.status !== 'cancelled').sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1));
+  const cancelled = S.subs.filter((s) => s.status === 'cancelled');
+  const m = L.subsMonthly(S.subs);
+  return `<main class="screen">
+    <header class="topbar"><h1 class="title" style="text-align:right">الاشتراكات</h1><button type="button" class="pill-btn" data-act="subNew">${ICON.plus}اشتراك جديد</button></header>
+    ${active.length ? `<section class="card pad" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><span class="muted" style="font-size:13px">تكلفتها شهرياً تقريباً</span><span class="amounts" style="font-size:18px;font-weight:600">${nonZero(m)}</span></section>` : ''}
+    ${active.length ? `<div class="card" style="padding:2px 14px">${active.map(subRow).join('')}</div>`
+      : '<div class="card"><div class="empty">أضيفي اشتراكاتك، مثل برامج التصميم والمواقع، ليذكّرك التطبيق قبل موعد التجديد بـ 3 أيام.</div></div>'}
+    ${cancelled.length ? `<h2 class="h-small">ملغاة</h2><div class="card" style="padding:2px 14px">${cancelled.map(subRow).join('')}</div>` : ''}
+    <p class="hint">التذكير يظهر في الرئيسية قبل الموعد بـ 3 أيام. عند «دفعتُ» يُسجَّل المبلغ مصروفاً في «اشتراكات وبرامج عمل».</p>
+  </main>`;
+};
+function subsReport(r) {
+  if (!r.rows.length) return '';
+  const rows = r.rows.map((x) => `<div class="row"><span style="display:flex;flex-direction:column;gap:2px"><b style="font-weight:500">${esc(x.name)}</b>${x.count > 1 ? `<span class="hint">${countWord(x.count)}</span>` : ''}</span>${nPlain(x.amount, x.currency)}</div>`).join('');
+  return `<section class="section"><h2 class="h2">الاشتراكات</h2><div class="card rows">${rows}<div class="row"><b style="font-weight:600">المجموع</b><span class="amounts">${nonZero(r.total)}</span></div></div></section>`;
+}
+VIEWS.subForm = () => {
+  const d = ui.sdraft;
+  const seg = (k, opts) => `<div class="seg" role="group">${opts.map(([v, label]) => `<button type="button" data-act="sset" data-k="${k}" data-v="${v}" aria-pressed="${d[k] === v}">${label}</button>`).join('')}</div>`;
+  return `<main class="screen no-tabs">
+    ${topbar(d.mode === 'edit' ? 'تعديل الاشتراك' : 'اشتراك جديد', '<span class="spacer44"></span>', 'cancelSub')}
+    <div class="card fields">
+      <div class="field stack"><label for="s-name" class="flabel">الاسم</label><input id="s-name" data-sbind="name" value="${esc(d.name)}" placeholder="مثلاً Adobe Creative Cloud" maxlength="40"></div>
+      <div class="field"><label for="s-amount">المبلغ</label><input id="s-amount" data-sbind="amountStr" inputmode="decimal" value="${esc(d.amountStr)}" placeholder="0" autocomplete="off" style="font-size:20px;font-weight:600"></div>
+      <div class="field stack"><span class="flabel">العملة</span>${seg('currency', [['USD', '$ دولار'], ['ILS', '₪ شيكل']])}</div>
+      <div class="field stack"><span class="flabel">يُدفع من</span>${seg('place', [['bank', 'البنك'], ['jawwal', 'جوال باي']])}</div>
+      <div class="field stack"><span class="flabel">يتجدد</span>${seg('period', [['1', 'شهري'], ['12', 'سنوي'], ['custom', 'مدة أخرى']])}</div>
+      ${d.period === 'custom' ? `<div class="field"><label for="s-months">كل كم شهراً؟</label><input id="s-months" data-sbind="monthsStr" inputmode="numeric" value="${esc(d.monthsStr)}" placeholder="مثلاً 3"></div>` : ''}
+      <div class="field"><label for="s-next">موعد التجديد القادم</label><input id="s-next" type="date" data-sbind="nextDate" value="${esc(d.nextDate)}"></div>
+    </div>
+    <p class="error ${ui.formError ? '' : 'hidden'}">${esc(ui.formError)}</p>
+    <div class="form-actions">
+      <button type="button" class="btn btn-primary" data-act="saveSub">حفظ الاشتراك</button>
+      ${d.mode === 'edit' ? `<button type="button" class="btn btn-danger" data-act="deleteSub">${ICON.trash}<span>حذف الاشتراك</span></button>` : ''}
     </div>
   </main>`;
 };
@@ -1477,7 +1554,7 @@ ACT.exportBackup = () => openSheet({
     const data = {
       app: 'hesabati', version: 2, exportedAt: new Date().toISOString(),
       settings: S.settings, accounts: S.accounts, categories: S.categories, transactions: S.transactions,
-      gold: S.gold, goldPlaces: S.goldPlaces,
+      gold: S.gold, goldPlaces: S.goldPlaces, subscriptions: S.subs,
     };
     const enc = await SEC.encryptBackup(data, v);
     const name = 'hesabati-backup-' + F.today() + '.json';
@@ -1532,7 +1609,8 @@ async function onImportFile(file) {
       const valid = data && data.app === 'hesabati' && Array.isArray(data.transactions) && Array.isArray(data.accounts) && Array.isArray(data.categories) && data.settings
         && data.transactions.every((t) => t && typeof t.id === 'string' && Number.isInteger(t.amount) && L.TYPE_LABELS[t.type])
         && (data.gold == null || (Array.isArray(data.gold) && data.gold.every((g) => g && typeof g.id === 'string' && Number.isInteger(g.mg) && (g.kind === 'in' || g.kind === 'out'))))
-        && (data.goldPlaces == null || Array.isArray(data.goldPlaces));
+        && (data.goldPlaces == null || Array.isArray(data.goldPlaces))
+        && (data.subscriptions == null || Array.isArray(data.subscriptions));
       if (!valid) { setError('محتوى النسخة غير مكتمل، ولم يتغيّر شيء.'); return false; }
       closeSheet();
       const count = data.transactions.filter((t) => !t.deleted).length;
@@ -1697,6 +1775,104 @@ ACT.goldPlaceMenu = (el) => {
   });
 };
 
+// الاشتراكات
+async function saveSubs(list) { await DB.commit({ meta: { subscriptions: list } }); S.subs = list; }
+ACT.subNew = () => {
+  ui.formError = '';
+  ui.sdraft = { mode: 'add', id: null, name: '', amountStr: '', currency: 'USD', place: 'bank', period: '1', monthsStr: '', nextDate: '', status: 'active', createdAt: null };
+  go('subForm');
+};
+ACT.cancelSub = () => { ui.sdraft = null; ui.formError = ''; back(); };
+ACT.sset = (el) => {
+  const d = ui.sdraft;
+  d[el.dataset.k] = el.dataset.v;
+  if (el.dataset.k === 'currency' && d.currency === 'USD' && d.place === 'jawwal') d.place = 'bank';
+  if (el.dataset.k === 'place' && d.place === 'jawwal') d.currency = 'ILS';
+  ui.formError = '';
+  render();
+};
+ACT.saveSub = async (el) => {
+  const d = ui.sdraft;
+  const amount = F.parseAmount(d.amountStr);
+  if (!Number.isFinite(amount)) { ui.formError = 'اكتبي المبلغ بالأرقام.'; return render(); }
+  const months = d.period === 'custom' ? Number(String(d.monthsStr).replace(/[٠-٩]/g, (x) => String(x.charCodeAt(0) - 0x0660))) : Number(d.period);
+  const old = d.id ? S.subs.find((x) => x.id === d.id) : null;
+  const sub = { ...(old || {}), id: d.id || uid('s'), name: (d.name || '').trim().slice(0, 40), amount, currency: d.currency, place: d.place, months,
+    nextDate: d.nextDate, status: old ? old.status : 'active', createdAt: d.createdAt || Date.now(), updatedAt: Date.now() };
+  const err = L.validateSub(sub);
+  if (err) { ui.formError = err; return render(); }
+  el.disabled = true;
+  await saveSubs(old ? S.subs.map((x) => (x.id === sub.id ? sub : x)) : [...S.subs, sub]);
+  ui.sdraft = null; ui.formError = '';
+  toast('تم حفظ الاشتراك');
+  back();
+};
+ACT.deleteSub = () => {
+  const id = ui.sdraft.id;
+  openSheet({
+    title: 'حذف الاشتراك؟', text: 'يُحذف الاشتراك من القائمة. المبالغ التي دفعتِها سابقاً تبقى في مصاريفك كما هي.',
+    actions: [{ label: 'حذف', kind: 'danger', fn: async () => {
+      await saveSubs(S.subs.filter((x) => x.id !== id));
+      ui.sdraft = null; closeSheet(); toast('حُذف الاشتراك'); back();
+    } }],
+  });
+};
+ACT.subPaid = (el) => {
+  const s = S.subs.find((x) => x.id === el.dataset.id);
+  if (!s) return;
+  openSheet({
+    title: 'دفع اشتراك ' + s.name,
+    text: `من ${PLACE_NAME[s.place]} بال${CUR_NAME[s.currency]}، ويُسجَّل مصروفاً في «اشتراكات وبرامج عمل». إن تغيّر السعر، عدّلي المبلغ فيُحفظ سعراً جديداً.`,
+    input: { label: 'المبلغ المدفوع', value: F.plainNumber(s.amount), inputmode: 'decimal' },
+    actions: [{ label: 'تسجيل الدفع', kind: 'primary', fn: async (v, setError) => {
+      const amt = F.parseAmount(v);
+      if (!Number.isFinite(amt) || amt <= 0) { setError('اكتبي المبلغ بالأرقام.'); return false; }
+      const cat = S.categories.some((c) => c.id === L.SUB_CATEGORY) ? L.SUB_CATEGORY : L.OTHER_CATEGORY.expense;
+      const tx = { id: uid('t'), type: 'expense', amount: amt, currency: s.currency, place: s.place, categoryId: cat, date: F.today(), note: '',
+        subscriptionId: s.id, subName: s.name, createdAt: Date.now(), updatedAt: Date.now(), deleted: false };
+      const err = L.validateTx(tx, S);
+      if (err) { setError(err); return false; }
+      const ns = { ...s, amount: amt, nextDate: L.addMonths(s.nextDate, s.months), updatedAt: Date.now() };
+      const list = S.subs.map((x) => (x.id === s.id ? ns : x));
+      await DB.commit({ put: { transactions: [tx] }, meta: { subscriptions: list } });
+      S.transactions.push(tx); S.subs = list; recompute();
+      closeSheet();
+      toast('سُجّل الدفع · التجديد القادم ' + F.dateLabel(ns.nextDate));
+      render();
+    } }],
+  });
+};
+ACT.subCancel = (el) => {
+  const s = S.subs.find((x) => x.id === el.dataset.id);
+  if (!s) return;
+  openSheet({
+    title: 'إلغاء اشتراك ' + s.name + '؟', text: 'لن يُخصم شيء، ولن يظهر له تذكير. يبقى في قائمة «ملغاة»، وتستطيعين إعادة تفعيله لاحقاً.',
+    actions: [{ label: 'نعم، ألغيتُه', kind: 'danger', fn: async () => {
+      await saveSubs(S.subs.map((x) => (x.id === s.id ? { ...x, status: 'cancelled', updatedAt: Date.now() } : x)));
+      closeSheet(); toast('أُلغي الاشتراك'); render();
+    } }],
+  });
+};
+ACT.subMenu = (el) => {
+  const s = S.subs.find((x) => x.id === el.dataset.id);
+  if (!s) return;
+  const edit = { label: 'تعديل', kind: 'secondary', fn: () => {
+    ui.formError = '';
+    ui.sdraft = { mode: 'edit', id: s.id, name: s.name, amountStr: F.plainNumber(s.amount), currency: s.currency, place: s.place,
+      period: s.months === 1 || s.months === 12 ? String(s.months) : 'custom', monthsStr: String(s.months), nextDate: s.nextDate, status: s.status, createdAt: s.createdAt };
+    go('subForm');
+  } };
+  const actions = s.status === 'cancelled'
+    ? [{ label: 'إعادة التفعيل', kind: 'primary', fn: async () => { await saveSubs(S.subs.map((x) => (x.id === s.id ? { ...x, status: 'active', updatedAt: Date.now() } : x))); toast('أُعيد تفعيل الاشتراك. راجعي موعد التجديد القادم.'); render(); } }, edit]
+    : [{ label: 'دفعتُ الآن', kind: 'primary', fn: () => { closeSheet(); ACT.subPaid({ dataset: { id: s.id } }); } }, edit,
+       { label: 'ألغيتُ الاشتراك', kind: 'danger', fn: () => { closeSheet(); ACT.subCancel({ dataset: { id: s.id } }); } }];
+  openSheet({
+    title: s.name,
+    html: `<p class="hint">${esc(periodLabel(s.months))} · ${esc(PLACE_NAME[s.place])}${s.status === 'cancelled' ? ' · ملغى' : ' · التالي ' + esc(F.dateLabel(s.nextDate, true))}</p><p style="font-size:22px;font-weight:600;color:var(--ink)"><span class="num">${money(s.amount, s.currency)}</span></p>`,
+    actions,
+  });
+};
+
 // ---------------------------------------------------------------- أول تشغيل
 function startSetup() {
   ui.setup = { step: 'welcome' };
@@ -1763,6 +1939,7 @@ document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset.bindSetup && ui.setup) { ui.setup[el.dataset.bindSetup] = el.value; return; }
   if (el.dataset.gbind && ui.gdraft) { ui.gdraft[el.dataset.gbind] = el.value; updateGoldHints(); return; }
+  if (el.dataset.sbind && ui.sdraft) { ui.sdraft[el.dataset.sbind] = el.value; return; }
   if (!el.dataset.bind || !ui.draft) return;
   ui.draft[el.dataset.bind] = el.value;
   if (el.dataset.bind === 'amountStr' || el.dataset.bind === 'rateStr' || el.dataset.bind === 'amountToStr') {
@@ -1779,6 +1956,7 @@ document.addEventListener('change', (e) => {
     if (f) onImportFile(f);
     return;
   }
+  if (el.dataset.sbind && ui.sdraft) { ui.sdraft[el.dataset.sbind] = el.value; return; }
   if (el.dataset.gbind && ui.gdraft) {
     if (el.dataset.gbind === 'placeId' && el.value === '__new') {
       el.value = ui.gdraft.placeId || '';

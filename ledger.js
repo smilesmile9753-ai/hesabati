@@ -489,3 +489,59 @@ export function goldCostInfo(e) {
   if (e.costUSD) out.usdPerGram = (e.costUSD / 100) / (e.mg / 1000);
   return out;
 }
+
+// ---------------------------------------------------------------- الاشتراكات
+// الاشتراك لا يغيّر أي رصيد بنفسه. عند «دفعتُ» يُسجَّل مصروف عادي مربوط به.
+export const SUB_CATEGORY = 'c_subs';
+
+export function addMonths(iso, n) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const total = (y * 12 + (m - 1)) + n;
+  const ny = Math.floor(total / 12), nm = total % 12 + 1;
+  const last = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
+  return ny + '-' + String(nm).padStart(2, '0') + '-' + String(Math.min(d, last)).padStart(2, '0');
+}
+
+export function daysBetween(fromIso, toIso) {
+  return Math.round((Date.parse(toIso + 'T00:00:00Z') - Date.parse(fromIso + 'T00:00:00Z')) / 86400000);
+}
+
+// الاشتراكات التي اقترب موعدها (خلال 3 أيام) أو فات، الأقرب أولاً
+export function dueSubs(subs, today, days = 3) {
+  return (subs || [])
+    .filter((s) => s.status !== 'cancelled' && daysBetween(today, s.nextDate) <= days)
+    .sort((a, b) => (a.nextDate < b.nextDate ? -1 : a.nextDate > b.nextDate ? 1 : 0));
+}
+
+// التكلفة الشهرية التقريبية لكل عملة
+export function subsMonthly(subs) {
+  const out = { USD: 0, ILS: 0 };
+  for (const s of subs || []) if (s.status !== 'cancelled') out[s.currency] += Math.round(s.amount / s.months);
+  return out;
+}
+
+export function validateSub(s) {
+  if (!s.name || !String(s.name).trim()) return 'اكتبي اسم الاشتراك.';
+  if (!Number.isInteger(s.amount) || s.amount <= 0) return 'اكتبي مبلغ الاشتراك، أكبر من صفر.';
+  if (!CURRENCIES.includes(s.currency)) return 'اختاري العملة.';
+  if (!PLACES.includes(s.place)) return 'اختاري المكان.';
+  if (!PLACE_CURRENCIES[s.place].includes(s.currency)) return 'جوال باي بالشيكل فقط.';
+  if (!Number.isInteger(s.months) || s.months < 1 || s.months > 60) return 'اكتبي كل كم شهراً يتجدد (من 1 إلى 60).';
+  if (!isValidDate(s.nextDate)) return 'اختاري موعد التجديد القادم.';
+  return null;
+}
+
+// مدفوعات الاشتراكات في شهر (كل العملات)
+export function monthSubscriptions(state, month) {
+  const rows = new Map();
+  const total = { USD: 0, ILS: 0 };
+  for (const t of activeTx(state)) {
+    if (t.type !== 'expense' || !t.subscriptionId || !t.date.startsWith(month)) continue;
+    const key = t.subscriptionId + '|' + t.currency;
+    if (!rows.has(key)) rows.set(key, { subscriptionId: t.subscriptionId, name: t.subName || 'اشتراك', currency: t.currency, amount: 0, count: 0 });
+    const r = rows.get(key);
+    r.amount += t.amount; r.count += 1;
+    total[t.currency] += t.amount;
+  }
+  return { rows: [...rows.values()].sort((a, b) => b.amount - a.amount), total };
+}
