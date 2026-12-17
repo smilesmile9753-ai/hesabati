@@ -3,8 +3,9 @@ import * as L from './ledger.js';
 import * as F from './format.js';
 import * as DB from './store.js';
 import * as SEC from './security.js';
+import * as Cloud from './cloud.js';
 
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.4.0';
 const $app = document.getElementById('app');
 const { money, esc, PLACE_NAME, CUR_NAME, SYMBOL } = F;
 
@@ -49,6 +50,12 @@ const ICON = {
   swap: I('<path d="M7 7h12l-3-3M17 17H5l3 3"/>'),
   cart: I('<path d="M5 8h14l-1.5 11h-11z"/><path d="M9 8a3 3 0 0 1 6 0"/>'),
   check: I('<path d="M5 12l4 4 10-10"/>'),
+  info: I('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>'),
+  cloud: I('<path d="M7 18a4.5 4.5 0 0 1-.5-8.97A6 6 0 0 1 18 8.5a4.75 4.75 0 0 1-.5 9.5z"/><path d="M9.5 13.5l2 2 3.5-3.5"/>'),
+  cloudDown: I('<path d="M7 17a4.5 4.5 0 0 1-.5-8.97A6 6 0 0 1 18 7.5a4.75 4.75 0 0 1 1.6 9.2"/><path d="M12 11v9M9 17l3 3 3-3"/>'),
+  key: I('<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/>'),
+  eye: I('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
+  logout: I('<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 16l-4-4 4-4M6 12h10"/>'),
   lock: I('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
   face: I('<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M9 9.5v1M15 9.5v1M12 9.5v3.5h-1M9.5 15.5c1.4 1 3.6 1 5 0"/>'),
   del: I('<path d="M9 6h11v12H9l-5-6z"/><path d="M12.5 9.5l5 5M17.5 9.5l-5 5"/>'),
@@ -66,7 +73,7 @@ function tab(name) { stack = []; route = { name, params: {} }; render(true); }
 
 const TAB_OF = {
   home: 'home', history: 'home', settings: 'home', categories: 'home', trash: 'home', rate: 'home',
-  others: 'others', account: 'others', debts: 'debts', debt: 'debts', person: 'debts', reports: 'home', gold: 'home', subs: 'subs',
+  others: 'others', account: 'others', debts: 'debts', debt: 'debts', person: 'debts', reports: 'home', gold: 'home', subs: 'subs', sync: 'home',
 };
 
 function render(scrollTop = false) {
@@ -403,9 +410,12 @@ VIEWS.setup = () => {
   if (st.step === 'welcome') {
     return `<main class="lock" style="justify-content:center">
       ${APP_MARK}
-      <h1 class="title">أهلاً بكِ في حساباتي</h1>
-      <p class="muted" style="text-align:center;line-height:1.8;max-width:320px">أموالك الشخصية، وحسابات الآخرين، والديون، بالدولار والشيكل، كلٌّ في مكانه. بياناتك تبقى على هذا الهاتف فقط.</p>
-      <div style="width:100%;margin-top:24px"><button type="button" class="btn btn-primary" data-act="setupNext">ابدئي</button></div>
+      <h1 class="title">حساباتي</h1>
+      <p class="muted" style="text-align:center;line-height:1.8;max-width:320px">مالك، وأمانات الآخرين، والديون، كلٌّ في مكانه.</p>
+      <div style="width:100%;margin-top:24px;display:flex;flex-direction:column;gap:10px">
+        <button type="button" class="btn btn-primary" data-act="setupNext">ابدئي من جديد</button>
+        <button type="button" class="btn btn-outline" data-act="syncRestoreStart">${ICON.cloudDown}<span>لدي حساب، استرجعي بياناتي</span></button>
+      </div>
     </main>`;
   }
   if (st.step === 'pin') {
@@ -615,7 +625,7 @@ VIEWS.debts = () => {
   if (t === 'payable') summary = `<section class="card pad" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><b style="font-weight:600;font-size:14px">المتبقي عليّ</b><div class="amounts" style="font-size:16px;font-weight:600;color:var(--warm)">${nPlain(c.payable.USD, 'USD')}${nPlain(c.payable.ILS, 'ILS')}</div></section>`;
   const empty = { receivable: 'لا توجد ديون لكِ عند أحد الآن.', payable: 'لا توجد ديون عليكِ الآن.', closed: 'لا توجد ديون مسدَّدة بعد.' }[t];
   return `<main class="screen">
-    <header class="topbar"><h1 class="title" style="text-align:right">الديون</h1><button type="button" class="pill-btn" data-act="newDebtOpen">${ICON.plus}دَين قائم</button></header>
+    <header class="topbar"><h1 class="title" style="text-align:right">الديون</h1><button type="button" class="pill-btn" data-act="newDebt">${ICON.plus}دَين جديد</button></header>
     <div class="seg" role="group" aria-label="نوع الديون">${seg('receivable', 'لي عند الناس')}${seg('payable', 'عليّ')}${seg('closed', 'مسدَّدة')}</div>
     ${summary}
     <div style="display:flex;flex-direction:column;gap:10px">${(t === 'closed' ? list.map(debtCard) : groups.map(personCard)).join('') || `<div class="card"><div class="empty">${empty}</div></div>`}</div>
@@ -712,13 +722,30 @@ function debtOptionLabel(d) {
   return `${accName(d.accountId)} · متبقٍ ${rest} · ${F.dateLabel(d.date)}`;
 }
 
+// جملة تشرح ما سيحدث قبل الحفظ (للإقراض والاستلاف)
+function effectLine(d) {
+  const a = F.parseAmount(d.amountStr);
+  const amt = a > 0 ? money(a, d.currency) : 'المبلغ';
+  const where = PLACE_NAME[d.place] || 'البنك';
+  if (d.type === 'lend') {
+    const from = d.owner === L.ME ? 'مالك' : 'مال ' + accName(d.owner);
+    const forWhom = d.owner === L.ME ? 'لكِ' : 'لحساب ' + accName(d.owner);
+    const who = (d.person || '').trim() || 'الشخص';
+    return `يُخصم ${amt} من ${from} في ${where}، ويُسجَّل دَيناً ${forWhom} على ${who} حتى يُسدَّد.`;
+  }
+  if (d.type === 'borrow') {
+    return `ينتقل ${amt} من مال ${accName(d.accountId)} إلى مالك في ${where}، ويُسجَّل دَيناً عليكِ له حتى تعيديه. يبقى حقه كاملاً.`;
+  }
+  return '';
+}
+
 function newDraft(preset = {}) {
   const d = {
     mode: 'add', id: null, createdAt: null, locked: !!preset.lockType,
     type: preset.type || 'expense', amountStr: '', currency: ui.lastCurrency || 'ILS', place: ui.lastPlace || 'bank', placeTo: 'jawwal',
     categoryId: null, accountId: preset.accountId || (S.accounts[0] || {}).id || null, owner: preset.owner || L.ME,
     person: '', debtId: preset.debtId || null, rateStr: String(S.settings.rate || ''), date: F.today(), note: '', amountToStr: '',
-    debtKind: preset.debtKind || 'receivable', personKey: preset.personKey || null,
+    debtKind: preset.debtKind || 'receivable', personKey: preset.personKey || null, debtNew: !!preset.debtNew,
   };
   normalizeDraft(d, true);
   return d;
@@ -911,7 +938,8 @@ VIEWS.opForm = () => {
   after.push(`<div class="field"><label for="f-note">ملاحظة</label><input id="f-note" data-bind="note" value="${esc(d.note)}" placeholder="اختياري" maxlength="120"></div>`);
 
   const typeGrid = d.locked ? '' : `<section class="section"><h2 class="h-small">نوع العملية</h2><div class="type-grid">${L.MAIN_TYPES.map((k) => `<button type="button" data-act="setType" data-v="${k}" aria-pressed="${ty === k}">${L.TYPE_LABELS[k]}</button>`).join('')}</div></section>`;
-  let title = d.mode === 'edit' ? 'تعديل ' + L.TYPE_LABELS[ty] : d.locked ? L.TYPE_LABELS[ty] : 'عملية جديدة';
+  let title = d.mode === 'edit' ? 'تعديل ' + L.TYPE_LABELS[ty] : d.debtNew ? 'دَين جديد' : d.locked ? L.TYPE_LABELS[ty] : 'عملية جديدة';
+  const effect = effectLine(d);
   if (d.personKey) { const grp = findGroup(d.personKey); if (grp) title = (ty === 'collect' ? 'دفعة من ' : 'إعادة إلى ') + groupName(grp); }
   const explain = {
     borrow: 'تأخذين من مال هذا الحساب المحفوظ عندك. يبقى حقه كاملاً، ويُسجَّل المبلغ دَيناً عليكِ.',
@@ -927,19 +955,149 @@ VIEWS.opForm = () => {
   return `<main class="screen no-tabs">
     ${topbar(title, '<span class="spacer44"></span>', 'cancelForm')}
     ${typeGrid}
-    ${explain && !d.personKey ? `<p class="hint">${explain}</p>` : ''}
+    ${explain && !d.personKey && !effect ? `<p class="hint">${explain}</p>` : ''}
     ${partsHtml}
     ${rows.length ? `<div class="card fields">${rows.join('')}</div>` : ''}
     ${amountBox}
     <p class="hint" id="conv-hint" style="text-align:center">${esc(convHint(d))}</p>
     <div class="card fields">${after.join('')}</div>
+    ${effect ? `<div class="effect" role="note">${ICON.info}<span id="effect-text">${esc(effect)}</span></div>` : ''}
     <p class="error ${ui.formError ? '' : 'hidden'}" id="form-err">${esc(ui.formError)}</p>
     <div class="form-actions">
-      <button type="button" class="btn btn-primary" data-act="saveOp" ${blocked ? 'disabled' : ''}>${d.mode === 'edit' ? 'حفظ التعديل' : 'حفظ العملية'}</button>
+      <button type="button" class="btn btn-primary" data-act="saveOp" ${blocked ? 'disabled' : ''}>${d.mode === 'edit' ? 'حفظ التعديل' : d.debtNew ? 'حفظ الدَّين' : 'حفظ العملية'}</button>
       ${d.mode === 'edit' ? `<button type="button" class="btn btn-danger" data-act="trashFromForm">${ICON.trash}<span>نقل إلى المحذوفات</span></button>` : ''}
     </div>
   </main>`;
 };
+
+// ---------- المزامنة
+function changesLabel(n) {
+  if (n === 1) return 'تغيير واحد';
+  if (n === 2) return 'تغييران';
+  if (n <= 10) return n + ' تغييرات';
+  return n + ' تغييراً';
+}
+function agoLabel(t) {
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 60) return 'الآن';
+  const m = Math.round(s / 60);
+  if (m < 60) return m === 1 ? 'قبل دقيقة' : m === 2 ? 'قبل دقيقتين' : m <= 10 ? `قبل ${m} دقائق` : `قبل ${m} دقيقة`;
+  const d = new Date(t);
+  const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  return F.today() === F.dateKey(d) ? 'اليوم ' + hm : F.dateLabel(F.dateKey(d), true);
+}
+function syncLine(cs) {
+  if (!cs.on) return 'غير مفعّلة';
+  if (cs.state === 'needLogin') return 'سجّلي الدخول من جديد';
+  if (cs.state === 'syncing') return 'تتم المزامنة…';
+  if (cs.state === 'offline') return cs.pending ? `بدون إنترنت · ${changesLabel(cs.pending)} بانتظار الاتصال` : 'بدون إنترنت';
+  if (cs.state === 'error') return 'تعذّرت المزامنة، وستُعاد المحاولة';
+  if (cs.pending) return `${changesLabel(cs.pending)} بانتظار الرفع`;
+  return cs.lastAt ? 'آخر مزامنة: ' + agoLabel(cs.lastAt) : 'لم تتم المزامنة بعد';
+}
+function syncClass(cs) {
+  if (!cs.on || cs.state === 'syncing') return '';
+  if (cs.state === 'needLogin' || cs.state === 'error') return 'warn';
+  if (cs.state === 'offline' || cs.pending) return 'wait';
+  return 'ok';
+}
+const CLOUD_ERR = {
+  EMAIL_EXISTS: 'لهذا الإيميل حساب من قبل. ارجعي واختاري «لدي حساب».',
+  INVALID_EMAIL: 'اكتبي الإيميل بشكل صحيح.',
+  MISSING_EMAIL: 'اكتبي الإيميل.',
+  MISSING_PASSWORD: 'اكتبي كلمة السر.',
+  WEAK_PASSWORD: 'كلمة السر ضعيفة. استعملي 10 حروف وأرقام على الأقل.',
+  INVALID_LOGIN_CREDENTIALS: 'الإيميل أو كلمة السر غير صحيحة.',
+  INVALID_PASSWORD: 'الإيميل أو كلمة السر غير صحيحة.',
+  EMAIL_NOT_FOUND: 'الإيميل أو كلمة السر غير صحيحة.',
+  USER_DISABLED: 'هذا الحساب موقوف في Firebase.',
+  TOO_MANY_ATTEMPTS_TRY_LATER: 'محاولات كثيرة. انتظري قليلاً ثم حاولي مرة أخرى.',
+  OFFLINE: 'لا يوجد اتصال بالإنترنت. اتصلي ثم حاولي مرة أخرى.',
+  KEY_MISMATCH: 'دخلتِ الحساب، لكن البيانات المحفوظة فيه مقفلة بكلمة سر أخرى.',
+  PERMISSION_DENIED: 'قواعد الحماية في Firebase تمنع الوصول. راجعي قواعد Firestore.',
+  OPERATION_NOT_ALLOWED: 'الدخول بالإيميل غير مفعّل في Firebase.',
+  CONFIGURATION_NOT_FOUND: 'الدخول بالإيميل غير مفعّل في Firebase.',
+};
+const cloudErr = (e) => CLOUD_ERR[e && e.code] || ('تعذّر الاتصال بالحساب. حاولي مرة أخرى. (' + ((e && e.code) || 'خطأ') + ')');
+const strongPw = (p) => p.length >= 10 && /[A-Za-z\u0600-\u06FF]/.test(p) && /\d/.test(p);
+const validEmail = (m) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(m);
+
+VIEWS.sync = () => {
+  const cs = Cloud.st;
+  if (!cs.on) {
+    return `<main class="screen">
+      ${topbar('المزامنة')}
+      <section class="card pad" style="display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center">
+        <span style="width:44px;height:44px;display:inline-flex;color:var(--accent)" class="ico">${ICON.cloud}</span>
+        <h2 style="margin:0;font-size:18px;font-weight:600">احفظي بياناتك على الإنترنت</h2>
+        <div style="display:flex;flex-direction:column;gap:8px;text-align:right;font-size:14px;line-height:1.7;color:var(--muted);width:100%">
+          <div>• إن حذفتِ التطبيق أو غيّرتِ الهاتف، ترجع بياناتك كلها.</div>
+          <div>• نفس البيانات على الآيفون والآيباد والكمبيوتر.</div>
+          <div>• كل شيء يُشفَّر على جهازك قبل أن يُرسَل، فلا يقرؤه أحد غيرك.</div>
+        </div>
+      </section>
+      <button type="button" class="btn btn-primary" data-act="go" data-to="syncSignup">إنشاء حساب</button>
+      <button type="button" class="btn btn-outline" data-act="syncLoginStart">لدي حساب</button>
+    </main>`;
+  }
+  const relog = cs.state === 'needLogin'
+    ? `<div class="effect warm" role="note">${ICON.key}<span>كلمة السر تغيّرت من جهاز آخر. سجّلي الدخول من جديد ليكمل الحفظ. بياناتك على هذا الجهاز بأمان.</span></div>
+       <button type="button" class="btn btn-primary" data-act="syncReloginStart">تسجيل الدخول من جديد</button>` : '';
+  return `<main class="screen">
+    ${topbar('المزامنة')}
+    ${relog}
+    <div class="card rows">
+      <div class="row"><span style="display:flex;align-items:center;gap:10px"><span style="width:22px;height:22px;display:inline-flex;color:var(--accent);flex-shrink:0">${ICON.cloud}</span><span style="display:flex;flex-direction:column;align-items:flex-start;gap:2px"><span>محفوظة ومشفّرة</span><span class="sync-line ${syncClass(cs)}" id="sync-line">${esc(syncLine(cs))}</span></span></span></div>
+      <div class="row"><span>الحساب</span><span class="muted" dir="ltr">${esc(cs.email)}</span></div>
+      <button type="button" class="row" data-act="go" data-to="syncPassword"><span>تغيير كلمة السر</span>${ICON.chev}</button>
+      <button type="button" class="row" data-act="syncLogout" style="color:var(--danger)"><span>تسجيل الخروج من هذا الجهاز</span><span style="width:20px;height:20px;display:inline-flex">${ICON.logout}</span></button>
+    </div>
+    <button type="button" class="btn btn-secondary" data-act="syncRetry" ${cs.state === 'syncing' || cs.state === 'needLogin' ? 'disabled' : ''}>مزامنة الآن</button>
+    <p class="hint">كل عملية تُرفع وحدها خلال ثوانٍ. بدون إنترنت تُحفظ على الجهاز، وتُرفع عندما يعود الاتصال.</p>
+  </main>`;
+};
+
+const pwField = (id, label, ac, extra = '') => `<div class="field stack"><label for="${id}" class="flabel">${label}</label><span class="pw"><input id="${id}" name="${id}" type="password" autocomplete="${ac}" dir="ltr" autocapitalize="off" spellcheck="false" ${extra}><button type="button" class="icon-btn" data-act="togglePw" data-for="${id}" aria-label="إظهار كلمة السر">${ICON.eye}</button></span></div>`;
+const emailField = (value = '', readonly = false) => `<div class="field stack"><label for="s-email" class="flabel">الإيميل</label><input id="s-email" name="email" type="email" autocomplete="username" inputmode="email" dir="ltr" autocapitalize="off" spellcheck="false" value="${esc(value)}" ${readonly ? 'readonly' : ''}></div>`;
+const formTail = (label) => `<p class="error hidden" id="sync-err"></p><p class="hint hidden" id="sync-progress" style="text-align:center"></p><button type="submit" class="btn btn-primary" id="sync-submit">${label}</button>`;
+
+VIEWS.syncSignup = () => `<main class="screen no-tabs">
+  ${topbar('إنشاء حساب')}
+  <form class="stack-form" data-form="signup" novalidate>
+    <div class="card fields">${emailField()}${pwField('s-pass', 'كلمة السر', 'new-password', 'data-pwcheck="1"')}${pwField('s-pass2', 'تأكيد كلمة السر', 'new-password')}</div>
+    <p class="pw-strength" id="pw-strength">10 حروف وأرقام على الأقل</p>
+    <div class="effect warm" role="note">${ICON.key}<span>اقبلي كلمة السر القوية التي يقترحها الآيفون. ستُحفظ في iCloud، فلا تحتاجين أن تتذكريها.</span></div>
+    ${formTail('إنشاء الحساب ورفع بياناتي')}
+  </form>
+</main>`;
+
+VIEWS.syncLogin = (p) => {
+  const mode = p.mode || 'connect';
+  const title = { restore: 'استرجاع بياناتي', connect: 'لدي حساب', relogin: 'تسجيل الدخول من جديد' }[mode];
+  const btn = mode === 'restore' ? 'دخول واسترجاع بياناتي' : 'دخول';
+  const note = mode === 'relogin'
+    ? '<p class="hint">اكتبي كلمة السر الجديدة لهذا الحساب.</p>'
+    : mode === 'restore' ? '<p class="hint">ادخلي بنفس الإيميل وكلمة السر، فترجع كل بياناتك إلى هذا الجهاز.</p>' : '';
+  return `<main class="screen no-tabs">
+    ${topbar(title)}
+    ${note}
+    <form class="stack-form" data-form="login" data-mode="${mode}" novalidate>
+      <div class="card fields">${emailField(mode === 'relogin' ? Cloud.st.email : '', mode === 'relogin')}${pwField('s-pass', 'كلمة السر', 'current-password')}</div>
+      ${formTail(btn)}
+    </form>
+  </main>`;
+};
+
+VIEWS.syncPassword = () => `<main class="screen no-tabs">
+  ${topbar('تغيير كلمة السر')}
+  <form class="stack-form" data-form="password" novalidate>
+    <input type="email" name="email" autocomplete="username" value="${esc(Cloud.st.email)}" class="visually-hidden" tabindex="-1" aria-hidden="true" readonly>
+    <div class="card fields">${pwField('s-old', 'كلمة السر الحالية', 'current-password')}${pwField('s-pass', 'كلمة السر الجديدة', 'new-password', 'data-pwcheck="1"')}${pwField('s-pass2', 'تأكيد الجديدة', 'new-password')}</div>
+    <p class="pw-strength" id="pw-strength">10 حروف وأرقام على الأقل</p>
+    <p class="hint">تتغيّر كلمة السر على كل أجهزتك. على الأجهزة الأخرى تكتبينها مرة واحدة عند أول فتح.</p>
+    ${formTail('تغيير كلمة السر')}
+  </form>
+</main>`;
 
 // ---------- كل العمليات
 const FILTERS = [
@@ -1011,8 +1169,11 @@ VIEWS.settings = () => {
   const last = S.settings.lastBackupAt ? F.dateLabel(S.settings.lastBackupAt.slice(0, 10), true) : 'لم تُحفظ نسخة بعد';
   const faceOn = !!S.security.faceIdCred;
   const catCount = S.categories.length;
+  const cs = Cloud.st;
   return `<main class="screen">
     ${topbar('الإعدادات')}
+    <section class="section"><h2 class="h-small">المزامنة</h2>
+      <div class="card rows"><button type="button" class="row" data-act="go" data-to="sync"><span style="display:flex;align-items:center;gap:10px"><span style="width:20px;height:20px;display:inline-flex;color:${cs.on ? 'var(--accent)' : 'var(--faint)'}">${ICON.cloud}</span><span style="display:flex;flex-direction:column;align-items:flex-start"><span>${cs.on ? 'محفوظة ومشفّرة' : 'حفظ بياناتك على الإنترنت'}</span><span class="hint sync-line ${syncClass(cs)}">${esc(syncLine(cs))}</span></span></span>${ICON.chev}</button></div></section>
     <section class="section"><h2 class="h-small">التقارير</h2>
       <div class="card rows"><button type="button" class="row" data-act="go" data-to="reports"><span style="display:flex;align-items:center;gap:10px"><span style="width:20px;height:20px;display:inline-flex;color:var(--accent)">${ICON.reports}</span>التقارير الشهرية</span>${ICON.chev}</button></div></section>
     <section class="section"><h2 class="h-small">الحسابات</h2>
@@ -1031,7 +1192,7 @@ VIEWS.settings = () => {
         <button type="button" class="row" data-act="importBackup"><span>استيراد نسخة احتياطية</span><span style="color:var(--accent);display:inline-flex;width:20px">${ICON.upload}</span></button>
         <button type="button" class="row" data-act="go" data-to="trash"><span>المحذوفات</span><span style="display:flex;align-items:center;gap:6px"><span class="badge">${trashCount}</span>${ICON.chev}</span></button>
       </div></section>
-    <p class="hint" style="text-align:center">بياناتك محفوظة على هذا الهاتف فقط. لا تحذفي أيقونة التطبيق من الشاشة الرئيسية، فقد تُحذف بياناته معها.<br>حساباتي · الإصدار ${APP_VERSION}</p>
+    <p class="hint" style="text-align:center">${Cloud.st.on ? 'بياناتك على هذا الجهاز، ونسخة مشفّرة منها في حسابك.' : 'بياناتك محفوظة على هذا الجهاز فقط. لا تحذفي أيقونة التطبيق من الشاشة الرئيسية، فقد تُحذف بياناته معها.'}<br>حساباتي · الإصدار ${APP_VERSION}</p>
     <input type="file" id="import-file" accept=".json,application/json" class="hidden">
   </main>`;
 };
@@ -1334,6 +1495,7 @@ function showLock() {
 function unlocked() {
   ui.unlocked = true;
   ui.pin = null;
+  Cloud.syncNow();
   if (ui.afterUnlock) { route = ui.afterUnlock.route; stack = ui.afterUnlock.stack; ui.afterUnlock = null; render(true); }
   else tab('home');
 }
@@ -1344,6 +1506,136 @@ ACT.tab = (el) => tab(el.dataset.to);
 ACT.back = () => back();
 ACT.go = (el) => { ui.formError = ''; if (el.dataset.to === 'accountNew') ui.draft = {}; go(el.dataset.to, { id: el.dataset.id }); };
 ACT.newOp = () => { ui.formError = ''; ui.draft = newDraft(); go('opForm'); };
+
+// ---------- المزامنة: الأزرار
+ACT.syncRestoreStart = () => go('syncLogin', { mode: 'restore' });
+ACT.syncLoginStart = () => go('syncLogin', { mode: 'connect' });
+ACT.syncReloginStart = () => go('syncLogin', { mode: 'relogin' });
+ACT.syncRetry = () => { Cloud.syncNow(); render(); };
+ACT.togglePw = (el) => {
+  const i = document.getElementById(el.dataset.for);
+  if (i) i.type = i.type === 'password' ? 'text' : 'password';
+};
+ACT.syncLogout = async () => {
+  await Cloud.syncNow();
+  const n = Cloud.st.pending;
+  openSheet({
+    title: 'تسجيل الخروج من هذا الجهاز؟',
+    text: n
+      ? `على هذا الجهاز ${changesLabel(n)} لم تُرفع بعد، وستضيع إن خرجتِ الآن. اتصلي بالإنترنت أولاً، ثم اضغطي «مزامنة الآن».`
+      : 'تُمسح كل البيانات من هذا الجهاز فقط، وتبقى محفوظة في حسابك. تسترجعينها بالدخول من جديد.',
+    actions: [{ label: n ? 'تسجيل الخروج رغم ذلك' : 'تسجيل الخروج', kind: 'danger', fn: async () => { closeSheet(); await Cloud.logout(); location.reload(); } }],
+  });
+};
+
+function formMsg(err, progress) {
+  const e = document.getElementById('sync-err');
+  const p = document.getElementById('sync-progress');
+  if (e) { e.textContent = err || ''; e.classList.toggle('hidden', !err); }
+  if (p) { p.textContent = progress || ''; p.classList.toggle('hidden', !progress); }
+}
+function formBusy(on) {
+  const b = document.getElementById('sync-submit');
+  if (b) b.disabled = on;
+  document.querySelectorAll('form[data-form] input').forEach((i) => { i.disabled = on; });
+}
+const progressText = (verb) => (done, total) => formMsg('', total ? `${verb}… ${done} من ${total}` : `${verb}… ${done}`);
+
+async function afterRestore() {
+  await loadState();
+  if (S.settings && S.settings.setupDone && S.security && S.security.pinHash) {
+    ui.unlocked = true;
+    DB.requestPersistence();
+    tab('home');
+    toast('رجعت بياناتك كلها إلى هذا الجهاز');
+    return true;
+  }
+  return false;
+}
+
+async function submitSync(form) {
+  const kind = form.dataset.form;
+  const v = (name) => ((form.elements[name] && form.elements[name].value) || '').trim();
+  const email = v('email');
+  const pass = (form.elements['s-pass'] || {}).value || '';
+  formMsg('', '');
+  if (kind !== 'password' && !validEmail(email)) return formMsg('اكتبي الإيميل بشكل صحيح.');
+  if (!pass) return formMsg('اكتبي كلمة السر.');
+  if (kind === 'signup' || kind === 'password') {
+    if (!strongPw(pass)) return formMsg('كلمة السر ضعيفة. استعملي 10 حروف وأرقام على الأقل.');
+    if (pass !== (form.elements['s-pass2'] || {}).value) return formMsg('كلمتا السر غير متطابقتين.');
+  }
+  formBusy(true);
+  try {
+    if (kind === 'signup') {
+      formMsg('', 'يُنشأ الحساب…');
+      await Cloud.createAccount(email, pass, progressText('يُشفَّر ويُرفع'));
+      back();
+      toast(Cloud.st.pending ? 'أُنشئ الحساب، ويكمل الرفع عندما يعود الاتصال.' : 'تم: بياناتك محفوظة ومشفّرة في حسابك.');
+      return;
+    }
+    if (kind === 'password') {
+      formMsg('', 'تتغيّر كلمة السر…');
+      await Cloud.changePassword(form.elements['s-old'].value, pass);
+      back();
+      toast('تم تغيير كلمة السر.');
+      return;
+    }
+    const mode = form.dataset.mode;
+    if (mode === 'relogin') {
+      formMsg('', 'جارٍ الدخول…');
+      await Cloud.relogin(pass);
+      back();
+      toast('تم، والمزامنة تعمل من جديد.');
+      return;
+    }
+    formMsg('', 'جارٍ الدخول…');
+    const p = await Cloud.signIn(email, pass);
+    if (mode === 'restore') {
+      if (p.empty) {
+        await Cloud.uploadFrom(p);
+        toast('حسابك فارغ، فلنبدأ الإعداد. كل ما تسجّلينه يُحفظ فيه.');
+        startSetup();
+        ACT.setupNext();
+        return;
+      }
+      await Cloud.restoreFrom(p, progressText('تنزل بياناتك'));
+      if (!(await afterRestore())) { startSetup(); ACT.setupNext(); }
+      return;
+    }
+    // من الإعدادات، والجهاز فيه بيانات
+    if (p.empty) {
+      formMsg('', 'يُرفع…');
+      await Cloud.uploadFrom(p, progressText('يُشفَّر ويُرفع'));
+      back();
+      toast('تم: بياناتك محفوظة ومشفّرة في حسابك.');
+      return;
+    }
+    formBusy(false);
+    formMsg('', '');
+    openSheet({
+      title: 'في حسابك بيانات محفوظة',
+      text: 'هل تستبدلين بيانات هذا الجهاز ببيانات الحساب؟ ما على هذا الجهاز ولم يُحفظ في الحساب سيُمسح. إن لم تكوني متأكدة، صدّري نسخة احتياطية أولاً.',
+      actions: [{ label: 'استبدال ببيانات الحساب', kind: 'danger', fn: async () => {
+        closeSheet();
+        formBusy(true);
+        try {
+          await Cloud.restoreFrom(p, progressText('تنزل بياناتك'));
+          await afterRestore();
+        } catch (e) { formBusy(false); formMsg(cloudErr(e)); }
+      } }],
+    });
+  } catch (e) {
+    formBusy(false);
+    formMsg(cloudErr(e));
+  }
+}
+document.addEventListener('submit', (e) => {
+  const f = e.target;
+  if (!f.dataset || !f.dataset.form) return;
+  e.preventDefault();
+  submitSync(f);
+});
 ACT.cancelForm = () => { ui.draft = null; ui.formError = ''; back(); };
 ACT.toggleTotal = async () => { await saveSettings({ totalCurrency: (S.settings.totalCurrency || 'USD') === 'USD' ? 'ILS' : 'USD' }); render(); };
 ACT.debtsTab = (el) => { ui.debtsTab = el.dataset.tab; if (route.name !== 'debts') tab('debts'); else render(); };
@@ -1398,6 +1690,7 @@ ACT.payDebt = (el) => {
   ui.draft = newDraft({ type: d.kind === 'payable' ? 'repay' : 'collect', debtId: d.id, accountId: d.accountId, lockType: true });
   go('opForm');
 };
+ACT.newDebt = () => { ui.formError = ''; ui.draft = newDraft({ type: ui.debtsTab === 'payable' ? 'borrow' : 'lend', lockType: true, debtNew: true }); go('opForm'); };
 ACT.newDebtOpen = () => { ui.formError = ''; ui.draft = newDraft({ type: 'debt_open', lockType: true, debtKind: ui.debtsTab === 'payable' ? 'payable' : 'receivable' }); go('opForm'); };
 
 // النموذج
@@ -1997,11 +2290,20 @@ document.addEventListener('input', (e) => {
   if (el.dataset.bindSetup && ui.setup) { ui.setup[el.dataset.bindSetup] = el.value; return; }
   if (el.dataset.gbind && ui.gdraft) { ui.gdraft[el.dataset.gbind] = el.value; updateGoldHints(); return; }
   if (el.dataset.sbind && ui.sdraft) { ui.sdraft[el.dataset.sbind] = el.value; return; }
+  if (el.dataset.pwcheck) {
+    const h = document.getElementById('pw-strength');
+    if (h) { const ok = strongPw(el.value); h.textContent = ok ? 'قوية: 10 حروف وأرقام أو أكثر' : '10 حروف وأرقام على الأقل'; h.classList.toggle('ok', ok); }
+    return;
+  }
   if (!el.dataset.bind || !ui.draft) return;
   ui.draft[el.dataset.bind] = el.value;
   if (el.dataset.bind === 'amountStr' || el.dataset.bind === 'rateStr' || el.dataset.bind === 'amountToStr') {
     const h = document.getElementById('conv-hint');
     if (h) h.textContent = convHint(ui.draft);
+  }
+  if (el.dataset.bind === 'amountStr' || el.dataset.bind === 'person') {
+    const e2 = document.getElementById('effect-text');
+    if (e2) e2.textContent = effectLine(ui.draft);
   }
 });
 
@@ -2038,6 +2340,7 @@ document.addEventListener('keydown', (e) => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { ui.hiddenAt = Date.now(); return; }
+  if (ui.unlocked) Cloud.syncNow();
   if (S.settings && S.settings.setupDone && ui.unlocked && ui.hiddenAt && Date.now() - ui.hiddenAt > 60000) showLock();
 });
 
@@ -2047,6 +2350,22 @@ async function loadState() {
   Object.assign(S, data);
   recompute();
 }
+
+const FORM_ROUTES = ['opForm', 'goldForm', 'subForm', 'accountNew', 'accountEdit', 'pinChange', 'syncSignup', 'syncLogin', 'syncPassword', 'setup', 'lock', 'install'];
+DB.setAfterCommit(() => Cloud.kick());
+Cloud.onStatus(() => {
+  if (route.name === 'settings' || route.name === 'sync') {
+    if (document.getElementById('sheet')) return;
+    const y = window.scrollY; render(); window.scrollTo(0, y);
+  }
+});
+Cloud.setOnRemote(async () => {
+  await loadState();
+  if (!ui.unlocked || FORM_ROUTES.includes(route.name) || document.getElementById('sheet')) return;
+  const y = window.scrollY; render(); window.scrollTo(0, y);
+});
+window.addEventListener('online', () => { if (ui.unlocked) Cloud.syncNow(); });
+setInterval(() => { if (ui.unlocked && document.visibilityState === 'visible') Cloud.syncNow(); }, 120000);
 
 async function boot() {
   render();
@@ -2062,6 +2381,7 @@ async function boot() {
   }
   try {
     await loadState();
+    await Cloud.init();
   } catch (e) {
     $app.innerHTML = `<main class="lock"><div class="error">تعذّر فتح بيانات التطبيق على هذا الجهاز. إن كنتِ في وضع التصفح الخاص، افتحي التطبيق بشكل عادي.</div></main>`;
     return;

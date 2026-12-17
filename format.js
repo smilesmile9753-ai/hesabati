@@ -43,9 +43,12 @@ export function parseRate(input) {
   return r > 0 ? r : NaN;
 }
 
-export function today() {
-  const d = new Date();
+export function dateKey(d) {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+export function today() {
+  return dateKey(new Date());
 }
 
 export function addDays(iso, n) {

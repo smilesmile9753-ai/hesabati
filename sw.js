@@ -1,6 +1,6 @@
 // حساباتي — يجعل التطبيق يعمل دون إنترنت.
 // عند كل تحديث للتطبيق يتغيّر رقم الإصدار هنا.
-const VERSION = 'hesabati-v1.3.1';
+const VERSION = 'hesabati-v1.4.0';
 const FILES = [
   './',
   'index.html',
@@ -11,6 +11,8 @@ const FILES = [
   'format.js',
   'store.js',
   'security.js',
+  'cloud.js',
+  'cloud-config.js',
   'plex-arabic-400.woff2',
   'plex-arabic-500.woff2',
   'plex-arabic-600.woff2',
